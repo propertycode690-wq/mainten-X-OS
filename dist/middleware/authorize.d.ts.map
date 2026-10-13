@@ -1,0 +1,1 @@
+{"version":3,"file":"authorize.d.ts","sourceRoot":"","sources":["../../src/middleware/authorize.ts"],"names":[],"mappings":"AAAA,OAAO,EAAE,YAAY,EAAE,cAAc,EAAE,MAAM,SAAS,CAAC;AAMvD,wBAAgB,SAAS,CAAC,kBAAkB,EAAE,MAAM,GAAG,MAAM,EAAE,IAC/C,SAAS,cAAc,EAAE,QAAQ,YAAY,mBA4E5D;AAED,wBAAgB,cAAc,CAAC,YAAY,EAAE,MAAM,EAAE,IACrC,SAAS,cAAc,EAAE,OAAO,YAAY,mBAiB3D"}

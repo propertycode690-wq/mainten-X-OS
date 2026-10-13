@@ -1,0 +1,60 @@
+{
+  "name": "maintenx-os-backend",
+  "version": "1.0.0",
+  "description": "Production-Ready Manufacturing Execution System (MES) & Operations SaaS Backend for MaintenX OS",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "node --max-old-space-size=4096 ./node_modules/tsx/dist/cli.mjs watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx src/db/migrate.ts",
+    "db:seed": "tsx src/db/seed.ts",
+    "db:studio": "drizzle-kit studio",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/autoload": "^6.0.0",
+    "@fastify/cors": "^10.0.0",
+    "@fastify/helmet": "^13.0.0",
+    "@fastify/jwt": "^9.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "@fastify/sensible": "^6.0.0",
+    "@fastify/swagger": "^9.0.0",
+    "@fastify/swagger-ui": "^5.0.0",
+    "@types/node": "^22.20.1",
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.6.1",
+    "drizzle-orm": "^0.38.4",
+    "drizzle-zod": "^0.6.0",
+    "fastify": "^5.12.3",
+    "fastify-plugin": "^5.0.0",
+    "pg": "^8.23.0",
+    "pino": "^9.5.0",
+    "pino-pretty": "^13.0.0",
+    "typescript": "^5.9.3",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/pg": "^8.11.10",
+    "drizzle-kit": "^0.30.6",
+    "tsx": "^4.23.13",
+    "vitest": "^2.1.0"
+  },
+  "keywords": [
+    "fastify",
+    "typescript",
+    "drizzle",
+    "postgresql",
+    "manufacturing",
+    "mes",
+    "cmms",
+    "qms",
+    "wms",
+    "aps",
+    "mrp"
+  ],
+  "author": "MaintenX OS Team",
+  "license": "ISC"
+}
