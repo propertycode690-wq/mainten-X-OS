@@ -224,6 +224,7 @@ async function runTask24Tests() {
     assert(weighingsList1.components.every((c: any) => c.status === "PENDING"), "1d", "All components initially have status PENDING");
 
     const chickenCompPreview = weighingsList1.components.find((c: any) => c.recipeComponentId === compChicken.id);
+    if (!chickenCompPreview) throw new Error("Chicken component preview missing");
     assert(Number(chickenCompPreview.plannedQuantity) === 6000, "1e", "Component Chicken planned quantity is 6000 KG");
     assert(chickenCompPreview.uom === "KG", "1f", "Component UOM is KG");
 

@@ -211,7 +211,7 @@ async function runTask32Tests() {
     // =========================================================================
     console.log("--- Test 1: Completion Readiness API on Incomplete Batch ---");
     const readiness1 = await productionService.getBatchCompletionReadiness(tenantId, batchId);
-    assert(readiness1.canComplete === false, "32.1", "Readiness returns canComplete === false for fresh batch");
+    assert(readiness1.isReady === false, "32.1", "Readiness returns isReady === false for fresh batch");
     assert(readiness1.missingRequirements.length > 0, "32.2", "Readiness lists missing requirements");
     assert(
       readiness1.missingRequirements.some((r: string) => r.includes("Step 10") || r.includes("Step 20")),
@@ -253,7 +253,7 @@ async function runTask32Tests() {
     `, [batchId]);
 
     const readiness2 = await productionService.getBatchCompletionReadiness(tenantId, batchId);
-    assert(readiness2.canComplete === false, "32.9", "canComplete is false when recipe components are unweighed");
+    assert(readiness2.isReady === false, "32.9", "isReady is false when recipe components are unweighed");
     assert(
       readiness2.missingRequirements.some((r: string) => r.toLowerCase().includes("recipe") || r.toLowerCase().includes("weighed")),
       "32.10",
@@ -271,18 +271,14 @@ async function runTask32Tests() {
 
     // Weigh the ingredients now to satisfy recipe validation
     await productionService.recordBatchWeighing(tenantId, batchId, {
-      recipeItemId: recipeRes.id,
-      itemId: beefItem.id,
-      targetQuantity: 80,
-      actualQuantity: 80.2,
+      recipeComponentId: beefItem.id,
+      actualWeighedQuantity: 80.2,
       uom: "KG",
       weighedBy: "Operator Carlos"
     });
     await productionService.recordBatchWeighing(tenantId, batchId, {
-      recipeItemId: recipeRes.id,
-      itemId: spiceItem.id,
-      targetQuantity: 20,
-      actualQuantity: 20.1,
+      recipeComponentId: spiceItem.id,
+      actualWeighedQuantity: 20.1,
       uom: "KG",
       weighedBy: "Operator Carlos"
     });
@@ -297,7 +293,7 @@ async function runTask32Tests() {
     });
 
     const readiness3 = await productionService.getBatchCompletionReadiness(tenantId, batchId);
-    assert(readiness3.canComplete === false, "32.13", "canComplete is false while active timer is running");
+    assert(readiness3.isReady === false, "32.13", "isReady is false while active timer is running");
     assert(
       readiness3.missingRequirements.some((r: string) => r.toLowerCase().includes("timer")),
       "32.14",
@@ -333,7 +329,7 @@ async function runTask32Tests() {
     `, [tenantId, companyId, plantId, batchId, eq.id])).rows[0];
 
     const readiness4 = await productionService.getBatchCompletionReadiness(tenantId, batchId);
-    assert(readiness4.canComplete === false, "32.17", "canComplete is false when equipment usage is IN_PROGRESS");
+    assert(readiness4.isReady === false, "32.17", "isReady is false when equipment usage is IN_PROGRESS");
     assert(
       readiness4.missingRequirements.some((r: string) => r.toLowerCase().includes("equipment")),
       "32.18",
@@ -371,7 +367,7 @@ async function runTask32Tests() {
     `, [tenantId, companyId, plantId, batchId, staff.id])).rows[0];
 
     const readiness5 = await productionService.getBatchCompletionReadiness(tenantId, batchId);
-    assert(readiness5.canComplete === false, "32.21", "canComplete is false when labour is IN_PROGRESS");
+    assert(readiness5.isReady === false, "32.21", "isReady is false when labour is IN_PROGRESS");
     assert(
       readiness5.missingRequirements.some((r: string) => r.toLowerCase().includes("labour")),
       "32.22",
@@ -440,7 +436,7 @@ async function runTask32Tests() {
     // =========================================================================
     console.log("--- Test 8: Successful Completion when All Requirements are Satisfied ---");
     const readyState = await productionService.getBatchCompletionReadiness(tenantId, batchId);
-    assert(readyState.canComplete === true, "32.28", "Batch readiness returns canComplete === true when all checks pass");
+    assert(readyState.isReady === true, "32.28", "Batch readiness returns isReady === true when all checks pass");
     assert(readyState.missingRequirements.length === 0, "32.29", "0 missing requirements reported on ready batch");
 
     const completeResult = await productionService.completeProcessingBatch(tenantId, batchId, {
@@ -465,7 +461,7 @@ async function runTask32Tests() {
 
     // Verify readiness now reflects completed state
     const afterCompleteReadiness = await productionService.getBatchCompletionReadiness(tenantId, batchId);
-    assert(afterCompleteReadiness.canComplete === false, "32.37", "canComplete is false for already completed batch");
+    assert(afterCompleteReadiness.isReady === false, "32.37", "isReady is false for already completed batch");
     assert(afterCompleteReadiness.status === "COMPLETED", "32.38", "Readiness returns current status as COMPLETED");
 
     // =========================================================================
@@ -578,15 +574,15 @@ async function runTask32Tests() {
     console.log("--- Test 13: Regression Checks for Tasks 27–31 ---");
     // Check Recipe Execution & Weighings (Task 27)
     const weighings = await productionService.getBatchWeighings(tenantId, batchId);
-    assert(weighings.weighings.length >= 2, "32.53", "Task 27 Recipe weighings intact");
+    assert(weighings.items.length >= 2, "32.53", "Task 27 Recipe weighings intact");
 
     // Check Process Timers (Task 28)
     const timers = await productionService.getBatchProcessingTimes(tenantId, batchId);
-    assert(timers.timers.length >= 1, "32.54", "Task 28 Process timing records intact");
+    assert(timers.processingTimes.length >= 1, "32.54", "Task 28 Process timing records intact");
 
     // Check Yield Recording (Task 28)
     const yieldRecord = await productionService.getBatchYield(tenantId, batchId);
-    assert(yieldRecord.yieldRecord !== null, "32.55", "Task 28 Yield records intact");
+    assert(yieldRecord.latestYield !== null, "32.55", "Task 28 Yield records intact");
 
     // Check Scrap/Loss Recording (Task 29)
     const scrapLoss = await productionService.getBatchScrapLoss(tenantId, batchId);

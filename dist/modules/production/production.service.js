@@ -4706,12 +4706,13 @@ class ProductionService {
                 throw new AppError_js_1.ValidationError(`Recipe Execution does not exist for Processing Batch "${batch.batchNumber || trimmedBatchId}". Start Recipe Execution before recording actual weighings.`);
             }
             // 3. Validate Company & Plant isolation
-            const reqCompanyId = payload?.companyId || userContext?.companyId;
+            const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+            const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
             if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
                 throw new AppError_js_1.ValidationError("Company mismatch for Processing Batch");
             }
             const effectivePlantId = batch.plantId || batch.orderPlantId;
-            const reqPlantId = payload?.plantId || userContext?.plantId;
+            const reqPlantId = payloadScope?.plantId || userContext?.plantId;
             if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
                 throw new AppError_js_1.ValidationError("Plant mismatch for Processing Batch");
             }
@@ -4803,7 +4804,10 @@ class ProductionService {
             }
             // 6. Normalise inputs (support direct array, items array, or single item)
             const inputItems = [];
-            if (Array.isArray(payload) && payload.length > 0) {
+            if (Array.isArray(payload)) {
+                if (payload.length === 0) {
+                    throw new AppError_js_1.ValidationError("No weighing data provided");
+                }
                 inputItems.push(...payload);
             }
             else if (Array.isArray(payload?.items) && payload.items.length > 0) {
@@ -5657,12 +5661,13 @@ class ProductionService {
                 throw new AppError_js_1.ValidationError(`Batch "${batch.batchNumber || trimmedBatchId}" must be in PROCESSING status to record processing time (current status is "${batch.batchStatus || "DRAFT"}")`);
             }
             // 3. Validate Company & Plant isolation
-            const reqCompanyId = payload?.companyId || userContext?.companyId;
+            const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+            const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
             if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
                 throw new AppError_js_1.ValidationError("Company mismatch for Processing Batch");
             }
             const effectivePlantId = batch.plantId || batch.orderPlantId;
-            const reqPlantId = payload?.plantId || userContext?.plantId;
+            const reqPlantId = payloadScope?.plantId || userContext?.plantId;
             if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
                 throw new AppError_js_1.ValidationError("Plant mismatch for Processing Batch");
             }
@@ -5837,12 +5842,13 @@ class ProductionService {
                 throw new AppError_js_1.ValidationError(`Batch "${batch.batchNumber || trimmedBatchId}" must be in PROCESSING status to record processing time (current status is "${batch.batchStatus || "DRAFT"}")`);
             }
             // 3. Validate Company & Plant isolation
-            const reqCompanyId = payload?.companyId || userContext?.companyId;
+            const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+            const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
             if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
                 throw new AppError_js_1.ValidationError("Company mismatch for Processing Batch");
             }
             const effectivePlantId = batch.plantId || batch.orderPlantId;
-            const reqPlantId = payload?.plantId || userContext?.plantId;
+            const reqPlantId = payloadScope?.plantId || userContext?.plantId;
             if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
                 throw new AppError_js_1.ValidationError("Plant mismatch for Processing Batch");
             }
@@ -6194,12 +6200,13 @@ class ProductionService {
                 throw new AppError_js_1.ValidationError(`Batch "${batch.batchNumber || trimmedBatchId}" is in ${batchStatusUpper || "UNKNOWN"} status (batch must be in PROCESSING status to record yield)`);
             }
             // 3. Validate Company & Plant isolation
-            const reqCompanyId = payload?.companyId || userContext?.companyId;
+            const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+            const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
             if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
                 throw new AppError_js_1.ValidationError("Company mismatch for Processing Batch");
             }
             const effectivePlantId = batch.plantId || batch.orderPlantId;
-            const reqPlantId = payload?.plantId || userContext?.plantId;
+            const reqPlantId = payloadScope?.plantId || userContext?.plantId;
             if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
                 throw new AppError_js_1.ValidationError("Plant mismatch for Processing Batch");
             }

@@ -402,6 +402,8 @@ async function runTask27Tests() {
         // Verify Cooking step in history
         const cookingHistory = historyRes.processingTimes.find((t) => t.stepName === "Cooking");
         assert(!!cookingHistory, "11d", "History includes Cooking step");
+        if (!cookingHistory)
+            throw new Error("Cooking history missing");
         assert(Number(cookingHistory.actualDuration) === 45, "11e", "Cooking step history actualDuration is 45");
         assert(cookingHistory.status === "COMPLETED", "11f", "Cooking step history status is COMPLETED");
         // Step-filtered query

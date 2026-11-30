@@ -402,7 +402,7 @@ export const evaluateCcpCheckSchema = z.preprocess((val: any) => {
   notes: z.string().optional().nullable(),
   evidence: z.string().optional().nullable(),
   correctionReason: z.string().optional().nullable(),
-  isCorrection: z.boolean().optional().default(false),
+  isCorrection: z.boolean().optional(),
 }));
 
 export type EvaluateCcpCheckInput = z.infer<typeof evaluateCcpCheckSchema>;

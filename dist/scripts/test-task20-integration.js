@@ -221,10 +221,12 @@ async function runTask20IntegrationTests() {
         const ingWater = loadedIngredients.ingredients.find((i) => (i.materialName || i.componentName) === "Water");
         const ingSpices = loadedIngredients.ingredients.find((i) => (i.materialName || i.componentName) === "Spices");
         const ingSalt = loadedIngredients.ingredients.find((i) => (i.materialName || i.componentName) === "Salt");
-        assert(Number(ingChicken.requiredQuantity || ingChicken.quantity) === 7000, "3c", "Chicken Meat requirement = 7,000 KG");
-        assert(Number(ingWater.requiredQuantity || ingWater.quantity) === 1500, "3d", "Water requirement = 1,500 KG");
-        assert(Number(ingSpices.requiredQuantity || ingSpices.quantity) === 300, "3e", "Spices requirement = 300 KG");
-        assert(Number(ingSalt.requiredQuantity || ingSalt.quantity) === 200, "3f", "Salt requirement = 200 KG");
+        if (!ingChicken || !ingWater || !ingSpices || !ingSalt)
+            throw new Error("Expected all 4 BOM ingredients");
+        assert(Number(ingChicken.requiredQuantity) === 7000, "3c", "Chicken Meat requirement = 7,000 KG");
+        assert(Number(ingWater.requiredQuantity) === 1500, "3d", "Water requirement = 1,500 KG");
+        assert(Number(ingSpices.requiredQuantity) === 300, "3e", "Spices requirement = 300 KG");
+        assert(Number(ingSalt.requiredQuantity) === 200, "3f", "Salt requirement = 200 KG");
         // -------------------------------------------------------------
         // CREATE REAL INVENTORY LOTS:
         // Chicken Meat:
@@ -269,6 +271,8 @@ async function runTask20IntegrationTests() {
         const availWat = availRes.materials.find((m) => m.materialName === "Water");
         const availSpc = availRes.materials.find((m) => m.materialName === "Spices");
         const availSlt = availRes.materials.find((m) => m.materialName === "Salt");
+        if (!availChk || !availWat || !availSpc || !availSlt)
+            throw new Error("Expected all 4 material availability records");
         console.log("Avail Check:", availChk);
         assert(Number(availChk.requiredQuantity) === 7000 && Number(availChk.availableQuantity) === 8000 && availChk.status === "AVAILABLE", "4c", `Chicken Meat: Required = ${availChk.requiredQuantity}, Available = ${availChk.availableQuantity}, Status = ${availChk.status}`);
         assert(availWat.requiredQuantity === 1500 && availWat.availableQuantity === 2000 && availWat.status === "AVAILABLE", "4d", "Water: Required = 1,500, Available = 2,000, Status = AVAILABLE");
@@ -283,6 +287,8 @@ async function runTask20IntegrationTests() {
         const insuffRes = await production_service_1.productionService.checkRawMaterialAvailability(tenantId, order.id, companyId, plantId);
         assert(insuffRes.overallStatus === "INSUFFICIENT_MATERIALS", "5a", "Overall status is INSUFFICIENT_MATERIALS when Spices < 300");
         const insuffSpc = insuffRes.materials.find((m) => m.materialName === "Spices");
+        if (!insuffSpc)
+            throw new Error("Expected Spices availability record");
         assert(insuffSpc.requiredQuantity === 300 && insuffSpc.availableQuantity === 100 && insuffSpc.status === "INSUFFICIENT", "5b", "Spices: Required = 300, Available = 100, Status = INSUFFICIENT");
         // Restore Spices back to 500 KG
         await client.query(`UPDATE public.inventory_lots SET current_quantity = 500 WHERE id = $1;`, [lotRM004.id]);
@@ -317,6 +323,8 @@ async function runTask20IntegrationTests() {
         assert(priorityRes.success === true, "8-9a", "Lot selection priority query succeeded");
         assert(priorityRes.materials.length === 4, "8-9b", "All 4 materials returned with priority lots");
         const chkPriority = priorityRes.materials.find((m) => m.materialName === "Chicken Meat");
+        if (!chkPriority)
+            throw new Error("Expected Chicken Meat priority record");
         assert(chkPriority.selectionMethod === "FEFO", "8-9c", "Chicken Meat uses FEFO priority (perishable)");
         assert(chkPriority.lots.length >= 2, "8-9d", "Chicken Meat identifies both RM-001 and RM-002 lots");
         // RM-001 expires in 10 days, RM-002 expires in 20 days -> RM-001 must be Priority 1!
@@ -324,6 +332,8 @@ async function runTask20IntegrationTests() {
         assert(chkPriority.lots[0].priority === 1, "8-9f", "Priority #1 rank explicitly confirmed");
         assert(chkPriority.lots[1].lotNumber === lotRM002.lot_number, "8-9g", "RM-002 (later expiry) is ranked Priority #2");
         const watPriority = priorityRes.materials.find((m) => m.materialName === "Water");
+        if (!watPriority)
+            throw new Error("Expected Water priority record");
         assert(watPriority.selectionMethod === "FIFO", "8-9h", "Water uses FIFO priority");
         // -------------------------------------------------------------
         // REQUIREMENT 10: Actual Raw-Material Consumption Recording (Task 15)

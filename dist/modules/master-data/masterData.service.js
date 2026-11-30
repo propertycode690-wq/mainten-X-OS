@@ -4562,6 +4562,63 @@ class MasterDataService {
         }
         return { id, message: "Storage type deleted from database" };
     }
+    // ==========================================
+    // 16. Staffing Allocations (Stored in DB tenants.settings)
+    // ==========================================
+    async getStaffingAllocations(tenantId) {
+        try {
+            const activeTenantId = tenantId || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+            const { rows } = await database_js_1.pool.query('SELECT settings FROM tenants WHERE id = $1', [activeTenantId]);
+            const settings = rows[0]?.settings || {};
+            const allocations = Array.isArray(settings.staffing_allocations) ? settings.staffing_allocations : [];
+            return allocations;
+        }
+        catch (err) {
+            console.error("Error fetching staffing allocations from tenants table:", err);
+            return [];
+        }
+    }
+    async saveStaffingAllocation(tenantId, input) {
+        const activeTenantId = tenantId || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+        if (!input.line || !input.line.trim()) {
+            throw new AppError_js_1.BusinessRuleError("Production Area / Line is required");
+        }
+        const { rows } = await database_js_1.pool.query('SELECT settings FROM tenants WHERE id = $1', [activeTenantId]);
+        const settings = rows[0]?.settings || {};
+        let allocations = Array.isArray(settings.staffing_allocations) ? [...settings.staffing_allocations] : [];
+        const reqNum = Number(input.required) || 0;
+        const assignNum = Number(input.assigned) || 0;
+        const status = assignNum >= reqNum ? "Full Coverage" : "Understaffed";
+        const allocationRecord = {
+            id: input.id || `alloc-${Date.now()}`,
+            line: input.line.trim(),
+            required: reqNum,
+            assigned: assignNum,
+            supervisor: (input.supervisor || "").trim(),
+            status,
+            createdAt: new Date().toISOString()
+        };
+        const existingIndex = allocations.findIndex((a) => a.id === allocationRecord.id);
+        if (existingIndex >= 0) {
+            allocations[existingIndex] = { ...allocations[existingIndex], ...allocationRecord };
+        }
+        else {
+            allocations.push(allocationRecord);
+        }
+        settings.staffing_allocations = allocations;
+        await database_js_1.pool.query('UPDATE tenants SET settings = $1 WHERE id = $2', [JSON.stringify(settings), activeTenantId]);
+        return allocationRecord;
+    }
+    async deleteStaffingAllocation(tenantId, id) {
+        const activeTenantId = tenantId || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+        const { rows } = await database_js_1.pool.query('SELECT settings FROM tenants WHERE id = $1', [activeTenantId]);
+        const settings = rows[0]?.settings || {};
+        let allocations = Array.isArray(settings.staffing_allocations) ? [...settings.staffing_allocations] : [];
+        const filtered = allocations.filter((a) => a.id !== id);
+        settings.staffing_allocations = filtered;
+        await database_js_1.pool.query('UPDATE tenants SET settings = $1 WHERE id = $2', [JSON.stringify(settings), activeTenantId]);
+        return { id, message: "Staffing allocation deleted successfully" };
+    }
 }
 exports.MasterDataService = MasterDataService;
 exports.masterDataService = new MasterDataService();

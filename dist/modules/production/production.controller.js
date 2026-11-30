@@ -206,7 +206,7 @@ class ProductionController {
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
     }
     async completeBatch(request, reply) {
-        const batchId = request.params.id || request.params.batchId;
+        const batchId = request.params.id || request.params.batchId || "";
         const body = request.body;
         const user = request.user;
         const tenantId = user?.tenantId || request.headers["x-tenant-id"] || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
@@ -551,7 +551,7 @@ class ProductionController {
     // TASK 32: Batch Completion
     async getBatchCompletionReadiness(request, reply) {
         const tenantId = request.user?.tenantId || request.headers["x-tenant-id"] || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-        const batchId = request.params.batchId || request.params.id;
+        const batchId = request.params.batchId || request.params.id || "";
         const user = request.user;
         const companyId = request.query?.companyId || user?.companyId;
         const plantId = request.query?.plantId || user?.plantId;
@@ -563,7 +563,7 @@ class ProductionController {
     }
     async completeProcessingBatch(request, reply) {
         const tenantId = request.user?.tenantId || request.headers["x-tenant-id"] || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-        const batchId = request.params.batchId || request.params.id;
+        const batchId = request.params.batchId || request.params.id || "";
         const body = request.body || {};
         const user = request.user;
         const companyId = request.query?.companyId || user?.companyId;

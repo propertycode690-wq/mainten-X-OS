@@ -172,7 +172,7 @@ async function runTask13Tests() {
         console.log("\n--- TEST 1: Get BOM Ingredients for Processing Order ---");
         const order1Id = await createTestOrder("PR-T13-1001", bom1Id, 10000);
         const res1 = await production_service_1.productionService.getBOMIngredients(tenantId, order1Id);
-        console.log(`[PASS] Fetched ingredients for Order ${res1.processingOrderNumber} with Recipe ${res1.bomNumber}`);
+        console.log(`[PASS] Fetched ingredients for Order ${res1.orderNumber} with Recipe ${res1.bomNumber}`);
         console.log(`Total Ingredients: ${res1.ingredients.length}`);
         if (res1.ingredients.length !== 4)
             throw new Error(`Expected 4 ingredients, got ${res1.ingredients.length}`);
@@ -191,7 +191,7 @@ async function runTask13Tests() {
         const res2 = await production_service_1.productionService.getBOMIngredients(tenantId, order2Id);
         const scaledChicken = res2.ingredients.find((i) => i.skuCode === "RM-CHK-T13");
         console.log(`Scaled Chicken Required: ${scaledChicken?.requiredQuantity} ${scaledChicken?.uom} (Expected 14000 KG)`);
-        if (Number(scaledChicken.requiredQuantity) !== 14000 || scaledChicken.uom !== "KG") {
+        if (!scaledChicken || Number(scaledChicken.requiredQuantity) !== 14000 || scaledChicken.uom !== "KG") {
             throw new Error(`Scaling failed! Expected 14000 KG, got ${scaledChicken?.requiredQuantity} ${scaledChicken?.uom}`);
         }
         // ==========================================

@@ -1672,27 +1672,30 @@ class DashboardsService {
     async dispatchEscalation(tenantId, payload) {
         const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
         const id = `EXC-2026-${Math.floor(100 + Math.random() * 900)}`;
+        const sev = ["P1", "P2", "P3", "P4"].includes((payload.severity || "").toUpperCase())
+            ? payload.severity.toUpperCase()
+            : "P1";
         try {
             await database_js_1.db.insert(plantManager_js_1.pmExceptions).values({
                 id,
                 tenantId: validTenant,
                 plantId: "PLT-01",
                 title: `Escalation to ${payload.targetRole || 'Manager'}: ${payload.subject || 'Critical Issue'}`,
-                severity: "P1",
+                severity: sev,
                 category: "Line Escalation",
                 impactDescription: payload.details || "Escalation logged from Line Lead Control Tower",
                 owner: payload.targetRole || "Plant Manager",
-                escalationLevel: "Immediate Dispatch",
+                escalationLevel: sev === "P1" ? "Immediate Dispatch" : sev === "P2" ? "High Priority" : "Standard Review",
                 status: "Active",
                 createdAt: new Date(),
                 updatedAt: new Date()
             });
             // Automatically push live notification to PostgreSQL
             await this.createNotification(validTenant, {
-                title: `P1 Escalation Dispatched: ${payload.subject || 'Critical Issue'}`,
+                title: `${sev} Escalation Dispatched: ${payload.subject || 'Critical Issue'}`,
                 message: `Escalation #${id} sent to ${payload.targetRole || 'Manager'}: ${payload.details || ''}`,
                 category: "SYSTEM",
-                severity: "CRITICAL",
+                severity: sev === "P1" ? "CRITICAL" : sev === "P2" ? "HIGH" : "INFO",
                 targetRole: "LINELEAD"
             });
         }
@@ -1701,11 +1704,11 @@ class DashboardsService {
         }
         return {
             id,
-            severity: "P1",
+            severity: sev,
             title: `Escalation to ${payload.targetRole}: ${payload.subject}`,
             owner: payload.targetRole,
             details: payload.details,
-            message: `Critical Escalation #${id} dispatched to ${payload.targetRole} and saved in PostgreSQL (public.pm_exceptions).`
+            message: `${sev} Escalation #${id} dispatched to ${payload.targetRole} and saved in PostgreSQL (public.pm_exceptions).`
         };
     }
     async attachEscalationEvidence(tenantId, id, payload) {

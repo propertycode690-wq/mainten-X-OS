@@ -2913,7 +2913,13 @@ export class ProductionService {
   async selectBOMIngredients(
     tenantId: string,
     orderId: string,
-    selectedItems?: Array<{ materialId?: string; skuCode?: string; requiredQuantity?: number; uom?: string }>,
+    selectedItems?:
+      | Array<{ materialId?: string; skuId?: string; skuCode?: string; ingredientName?: string; requiredQuantity?: number; uom?: string }>
+      | {
+          selectedIngredients?: Array<{ materialId?: string; skuId?: string; skuCode?: string; ingredientName?: string; requiredQuantity?: number; uom?: string }>;
+          selectedMaterials?: Array<{ materialId?: string; skuId?: string; skuCode?: string; ingredientName?: string; requiredQuantity?: number; uom?: string }>;
+          ingredients?: Array<{ materialId?: string; skuId?: string; skuCode?: string; ingredientName?: string; requiredQuantity?: number; uom?: string }>;
+        },
     companyId?: string | null,
     plantId?: string | null
   ) {
@@ -3207,7 +3213,7 @@ export class ProductionService {
   /**
    * Helper to ensure raw_material_consumption table exists in PostgreSQL.
    */
-  private async ensureRawMaterialConsumptionTable(client: any) {
+  async ensureRawMaterialConsumptionTable(client: any) {
     await client.query(`
       CREATE TABLE IF NOT EXISTS public.raw_material_consumption (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -3253,7 +3259,7 @@ export class ProductionService {
   /**
    * Helper to ensure inventory_transactions table exists with required consumption tracking columns.
    */
-  private async ensureInventoryTransactionsTable(client: any) {
+  async ensureInventoryTransactionsTable(client: any) {
     await client.query(`
       CREATE TABLE IF NOT EXISTS public.inventory_transactions (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -5701,24 +5707,35 @@ export class ProductionService {
   async recordBatchWeighing(
     tenantId: string,
     batchIdOrNumber: string,
-    payload: {
-      recipeComponentId?: string;
-      recipeExecutionId?: string;
-      actualWeighedQuantity?: number | string;
-      uom?: string;
-      weighedBy?: string;
-      notes?: string;
-      companyId?: string | null;
-      plantId?: string | null;
-      items?: Array<{
-        recipeComponentId?: string;
-        recipeExecutionId?: string;
-        actualWeighedQuantity?: number | string;
-        uom?: string;
-        weighedBy?: string;
-        notes?: string;
-      }>;
-    },
+    payload:
+      | {
+          recipeComponentId?: string;
+          recipeExecutionId?: string;
+          actualWeighedQuantity?: number | string;
+          uom?: string;
+          weighedBy?: string;
+          notes?: string;
+          companyId?: string | null;
+          plantId?: string | null;
+          items?: Array<{
+            recipeComponentId?: string;
+            recipeExecutionId?: string;
+            actualWeighedQuantity?: number | string;
+            uom?: string;
+            weighedBy?: string;
+            notes?: string;
+          }>;
+        }
+      | Array<{
+          recipeComponentId?: string;
+          recipeExecutionId?: string;
+          actualWeighedQuantity?: number | string;
+          uom?: string;
+          weighedBy?: string;
+          notes?: string;
+          companyId?: string | null;
+          plantId?: string | null;
+        }>,
     userContext?: { userId?: string; userName?: string; email?: string; role?: string; companyId?: string | null; plantId?: string | null }
   ) {
     if (!batchIdOrNumber || typeof batchIdOrNumber !== "string" || !batchIdOrNumber.trim()) {
@@ -5796,12 +5813,13 @@ export class ProductionService {
       }
 
       // 3. Validate Company & Plant isolation
-      const reqCompanyId = payload?.companyId || userContext?.companyId;
+      const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+      const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
       if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
         throw new ValidationError("Company mismatch for Processing Batch");
       }
       const effectivePlantId = batch.plantId || batch.orderPlantId;
-      const reqPlantId = payload?.plantId || userContext?.plantId;
+      const reqPlantId = payloadScope?.plantId || userContext?.plantId;
       if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
         throw new ValidationError("Plant mismatch for Processing Batch");
       }
@@ -5927,7 +5945,10 @@ export class ProductionService {
 
       // 6. Normalise inputs (support direct array, items array, or single item)
       const inputItems: any[] = [];
-      if (Array.isArray(payload) && payload.length > 0) {
+      if (Array.isArray(payload)) {
+        if (payload.length === 0) {
+          throw new ValidationError("No weighing data provided");
+        }
         inputItems.push(...payload);
       } else if (Array.isArray(payload?.items) && payload.items.length > 0) {
         inputItems.push(...payload.items);
@@ -6932,12 +6953,13 @@ export class ProductionService {
       }
 
       // 3. Validate Company & Plant isolation
-      const reqCompanyId = payload?.companyId || userContext?.companyId;
+      const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+      const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
       if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
         throw new ValidationError("Company mismatch for Processing Batch");
       }
       const effectivePlantId = batch.plantId || batch.orderPlantId;
-      const reqPlantId = payload?.plantId || userContext?.plantId;
+      const reqPlantId = payloadScope?.plantId || userContext?.plantId;
       if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
         throw new ValidationError("Plant mismatch for Processing Batch");
       }
@@ -7160,12 +7182,13 @@ export class ProductionService {
       }
 
       // 3. Validate Company & Plant isolation
-      const reqCompanyId = payload?.companyId || userContext?.companyId;
+      const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+      const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
       if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
         throw new ValidationError("Company mismatch for Processing Batch");
       }
       const effectivePlantId = batch.plantId || batch.orderPlantId;
-      const reqPlantId = payload?.plantId || userContext?.plantId;
+      const reqPlantId = payloadScope?.plantId || userContext?.plantId;
       if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
         throw new ValidationError("Plant mismatch for Processing Batch");
       }
@@ -7594,12 +7617,13 @@ export class ProductionService {
       }
 
       // 3. Validate Company & Plant isolation
-      const reqCompanyId = payload?.companyId || userContext?.companyId;
+      const payloadScope = Array.isArray(payload) ? payload[0] : payload;
+      const reqCompanyId = payloadScope?.companyId || userContext?.companyId;
       if (reqCompanyId && batch.companyId && String(batch.companyId) !== String(reqCompanyId)) {
         throw new ValidationError("Company mismatch for Processing Batch");
       }
       const effectivePlantId = batch.plantId || batch.orderPlantId;
-      const reqPlantId = payload?.plantId || userContext?.plantId;
+      const reqPlantId = payloadScope?.plantId || userContext?.plantId;
       if (reqPlantId && effectivePlantId && String(effectivePlantId) !== String(reqPlantId)) {
         throw new ValidationError("Plant mismatch for Processing Batch");
       }

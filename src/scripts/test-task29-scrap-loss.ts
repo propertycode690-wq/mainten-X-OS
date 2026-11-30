@@ -662,6 +662,7 @@ async function runTask29Tests() {
     assert(getYieldRes.success === true, "15.4", "getBatchYield succeeds");
     assert(getYieldRes.latestYield?.yieldPercent === 95.0, "15.5", "Latest yield calculation unchanged");
     assert(getYieldRes.scrapLossSummary !== null, "15.6", "scrapLossSummary is included alongside yield");
+    if (!getYieldRes.scrapLossSummary) throw new Error("scrapLossSummary is null");
     assert(getYieldRes.scrapLossSummary.recordsCount >= 5, "15.7", "scrapLossSummary recordsCount reflects scrap loss records");
     assert(getYieldRes.scrapLossSummary.totalScrapQuantity > 0, "15.8", "scrapLossSummary totalScrapQuantity displayed");
 

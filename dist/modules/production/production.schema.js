@@ -393,7 +393,7 @@ exports.evaluateCcpCheckSchema = zod_1.z.preprocess((val) => {
     notes: zod_1.z.string().optional().nullable(),
     evidence: zod_1.z.string().optional().nullable(),
     correctionReason: zod_1.z.string().optional().nullable(),
-    isCorrection: zod_1.z.boolean().optional().default(false),
+    isCorrection: zod_1.z.boolean().optional(),
 }));
 exports.recordBatchCcpCheckSchema = zod_1.z.preprocess((val) => {
     if (typeof val !== "object" || val === null)

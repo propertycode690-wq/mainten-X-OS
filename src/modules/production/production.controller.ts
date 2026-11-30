@@ -258,7 +258,7 @@ export class ProductionController {
   }
 
   async completeBatch(request: FastifyRequest<{ Params: { id?: string; batchId?: string } }>, reply: FastifyReply) {
-    const batchId = request.params.id || request.params.batchId;
+    const batchId = request.params.id || request.params.batchId || "";
     const body = request.body as any;
     const user = (request as any).user;
     const tenantId = user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
@@ -791,7 +791,7 @@ export class ProductionController {
     reply: FastifyReply
   ) {
     const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-    const batchId = request.params.batchId || request.params.id;
+    const batchId = request.params.batchId || request.params.id || "";
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
     const plantId = (request.query as any)?.plantId || user?.plantId;
@@ -808,7 +808,7 @@ export class ProductionController {
     reply: FastifyReply
   ) {
     const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-    const batchId = request.params.batchId || request.params.id;
+    const batchId = request.params.batchId || request.params.id || "";
     const body = (request.body as any) || {};
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
