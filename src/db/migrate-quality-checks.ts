@@ -57,19 +57,8 @@ export async function runQualityChecksMigration() {
       ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS range VARCHAR(255);
       ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS ccp VARCHAR(50);
       ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS sku VARCHAR(255);
-      ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS parameter VARCHAR(255);
-      ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS min NUMERIC;
-      ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS max NUMERIC;
-      ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'ACTIVE';
-      ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS criticality VARCHAR(100) DEFAULT 'Quality Spec';
-      ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS approval_status VARCHAR(50) DEFAULT 'Approved';
-      ALTER TABLE public.quality_specs ADD COLUMN IF NOT EXISTS revision VARCHAR(50) DEFAULT 'R1';
-
-      UPDATE public.quality_specs SET parameter = parameter_name WHERE parameter IS NULL AND parameter_name IS NOT NULL;
-      UPDATE public.quality_specs SET min = min_tolerance WHERE min IS NULL AND min_tolerance IS NOT NULL;
-      UPDATE public.quality_specs SET max = max_tolerance WHERE max IS NULL AND max_tolerance IS NOT NULL;
     `);
-    console.log("✅ Verified and upgraded public.quality_specs table");
+    console.log("✅ Verified public.quality_specs table");
 
     // Fetch existing tenants
     const tenantRows = await client.query(`SELECT id FROM public.tenants;`);

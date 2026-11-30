@@ -1,5 +1,5 @@
 import { relations } from "drizzle-orm";
-import { tenants, plants } from "./schema/tenants.js";
+import { tenants, plants, companies } from "./schema/tenants.js";
 import { users, roles, permissions, userRoles, rolePermissions } from "./schema/users.js";
 import { skus, boms, bomItems, productionLines, workCenters, assets, routings, routingSteps } from "./schema/masterData.js";
 import { customerOrders, apsSchedules, mrpRequirements } from "./schema/planning.js";
@@ -51,9 +51,26 @@ export const bomItemsRelations = relations(bomItems, ({ one }) => ({
 }));
 
 export const productionOrdersRelations = relations(productionOrders, ({ one, many }) => ({
+  tenant: one(tenants, { fields: [productionOrders.tenantId], references: [tenants.id] }),
+  plant: one(plants, { fields: [productionOrders.plantId], references: [plants.id] }),
+  company: one(companies, { fields: [productionOrders.companyId], references: [companies.id] }),
   sku: one(skus, { fields: [productionOrders.skuId], references: [skus.id] }),
   line: one(productionLines, { fields: [productionOrders.lineId], references: [productionLines.id] }),
+  creator: one(users, { fields: [productionOrders.createdBy], references: [users.id] }),
+  parent: one(productionOrders, { fields: [productionOrders.parentProductionOrderId], references: [productionOrders.id], relationName: "orderHierarchy" }),
+  children: many(productionOrders, { relationName: "orderHierarchy" }),
+  bom: one(boms, { fields: [productionOrders.bomId], references: [boms.id] }),
+  apsSchedule: one(apsSchedules, { fields: [productionOrders.apsScheduleId], references: [apsSchedules.id] }),
   batches: many(batches),
+}));
+
+export const apsSchedulesRelations = relations(apsSchedules, ({ one, many }) => ({
+  tenant: one(tenants, { fields: [apsSchedules.tenantId], references: [tenants.id] }),
+  plant: one(plants, { fields: [apsSchedules.plantId], references: [plants.id] }),
+  company: one(companies, { fields: [apsSchedules.companyId], references: [companies.id] }),
+  line: one(productionLines, { fields: [apsSchedules.lineId], references: [productionLines.id] }),
+  sku: one(skus, { fields: [apsSchedules.skuId], references: [skus.id] }),
+  productionOrders: many(productionOrders),
 }));
 
 export const batchesRelations = relations(batches, ({ one, many }) => ({

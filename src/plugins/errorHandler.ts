@@ -19,7 +19,29 @@ export function errorHandler(error: FastifyError | Error, request: FastifyReques
     );
   }
 
-  // 2. Custom AppError Domain Errors (also check statusCode property for ESM/subclassing compatibility)
+  // 2. Insufficient Inventory Error (Task 19)
+  if ((error as any).code === "INSUFFICIENT_INVENTORY") {
+    const availableQuantity = (error as any).availableQuantity ?? (error as any).details?.availableQuantity;
+    const requestedQuantity = (error as any).requestedQuantity ?? (error as any).details?.requestedQuantity;
+    const uom = (error as any).uom ?? (error as any).details?.uom;
+    return reply.status(400).send({
+      success: false,
+      code: "INSUFFICIENT_INVENTORY",
+      message: error.message,
+      availableQuantity,
+      requestedQuantity,
+      uom,
+      error: {
+        code: "INSUFFICIENT_INVENTORY",
+        message: error.message,
+        availableQuantity,
+        requestedQuantity,
+        uom,
+      }
+    });
+  }
+
+  // 3. Custom AppError Domain Errors (also check statusCode property for ESM/subclassing compatibility)
   if (error instanceof AppError || (error as any).statusCode) {
     const statusCode = (error as any).statusCode || 400;
     return reply.status(statusCode).send(

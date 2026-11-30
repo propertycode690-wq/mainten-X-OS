@@ -1,10 +1,11 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.inventoryTransactionsRelations = exports.routingStepsRelations = exports.routingsRelations = exports.workOrdersRelations = exports.inventoryLotsRelations = exports.ccpChecksRelations = exports.batchStepsRelations = exports.batchesRelations = exports.productionOrdersRelations = exports.bomItemsRelations = exports.bomsRelations = exports.skusRelations = exports.rolesRelations = exports.usersRelations = exports.plantsRelations = exports.tenantsRelations = void 0;
+exports.inventoryTransactionsRelations = exports.routingStepsRelations = exports.routingsRelations = exports.workOrdersRelations = exports.inventoryLotsRelations = exports.ccpChecksRelations = exports.batchStepsRelations = exports.batchesRelations = exports.apsSchedulesRelations = exports.productionOrdersRelations = exports.bomItemsRelations = exports.bomsRelations = exports.skusRelations = exports.rolesRelations = exports.usersRelations = exports.plantsRelations = exports.tenantsRelations = void 0;
 const drizzle_orm_1 = require("drizzle-orm");
 const tenants_js_1 = require("./schema/tenants.js");
 const users_js_1 = require("./schema/users.js");
 const masterData_js_1 = require("./schema/masterData.js");
+const planning_js_1 = require("./schema/planning.js");
 const production_js_1 = require("./schema/production.js");
 const quality_js_1 = require("./schema/quality.js");
 const warehouse_js_1 = require("./schema/warehouse.js");
@@ -45,9 +46,25 @@ exports.bomItemsRelations = (0, drizzle_orm_1.relations)(masterData_js_1.bomItem
     componentSku: one(masterData_js_1.skus, { fields: [masterData_js_1.bomItems.componentSkuId], references: [masterData_js_1.skus.id] }),
 }));
 exports.productionOrdersRelations = (0, drizzle_orm_1.relations)(production_js_1.productionOrders, ({ one, many }) => ({
+    tenant: one(tenants_js_1.tenants, { fields: [production_js_1.productionOrders.tenantId], references: [tenants_js_1.tenants.id] }),
+    plant: one(tenants_js_1.plants, { fields: [production_js_1.productionOrders.plantId], references: [tenants_js_1.plants.id] }),
+    company: one(tenants_js_1.companies, { fields: [production_js_1.productionOrders.companyId], references: [tenants_js_1.companies.id] }),
     sku: one(masterData_js_1.skus, { fields: [production_js_1.productionOrders.skuId], references: [masterData_js_1.skus.id] }),
     line: one(masterData_js_1.productionLines, { fields: [production_js_1.productionOrders.lineId], references: [masterData_js_1.productionLines.id] }),
+    creator: one(users_js_1.users, { fields: [production_js_1.productionOrders.createdBy], references: [users_js_1.users.id] }),
+    parent: one(production_js_1.productionOrders, { fields: [production_js_1.productionOrders.parentProductionOrderId], references: [production_js_1.productionOrders.id], relationName: "orderHierarchy" }),
+    children: many(production_js_1.productionOrders, { relationName: "orderHierarchy" }),
+    bom: one(masterData_js_1.boms, { fields: [production_js_1.productionOrders.bomId], references: [masterData_js_1.boms.id] }),
+    apsSchedule: one(planning_js_1.apsSchedules, { fields: [production_js_1.productionOrders.apsScheduleId], references: [planning_js_1.apsSchedules.id] }),
     batches: many(production_js_1.batches),
+}));
+exports.apsSchedulesRelations = (0, drizzle_orm_1.relations)(planning_js_1.apsSchedules, ({ one, many }) => ({
+    tenant: one(tenants_js_1.tenants, { fields: [planning_js_1.apsSchedules.tenantId], references: [tenants_js_1.tenants.id] }),
+    plant: one(tenants_js_1.plants, { fields: [planning_js_1.apsSchedules.plantId], references: [tenants_js_1.plants.id] }),
+    company: one(tenants_js_1.companies, { fields: [planning_js_1.apsSchedules.companyId], references: [tenants_js_1.companies.id] }),
+    line: one(masterData_js_1.productionLines, { fields: [planning_js_1.apsSchedules.lineId], references: [masterData_js_1.productionLines.id] }),
+    sku: one(masterData_js_1.skus, { fields: [planning_js_1.apsSchedules.skuId], references: [masterData_js_1.skus.id] }),
+    productionOrders: many(production_js_1.productionOrders),
 }));
 exports.batchesRelations = (0, drizzle_orm_1.relations)(production_js_1.batches, ({ one, many }) => ({
     productionOrder: one(production_js_1.productionOrders, { fields: [production_js_1.batches.productionOrderId], references: [production_js_1.productionOrders.id] }),

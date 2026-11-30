@@ -440,17 +440,76 @@ export class WarehouseController {
 
   async dispatchShipmentOrder(request: FastifyRequest<{ Params?: { id?: string }; Body?: any }>, reply: FastifyReply) {
     const id = request.params?.id || (request.body as any)?.id || (request.body as any)?.shipmentId;
-    const data = await warehouseService.dispatchShipmentOrder(request.user.tenantId, id);
+    const data = await warehouseService.dispatchShipmentOrder(request.user.tenantId, id, request.body);
     return reply.send(formatSuccess(data, `Shipment ${id} dispatched successfully`));
+  }
+
+  async getShipmentOrder(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const data = await warehouseService.getShipmentOrder(request.user.tenantId, request.params.id);
+    return reply.send(formatSuccess(data));
+  }
+
+  async linkShipmentToCustomerOrder(request: FastifyRequest<{ Params: { id: string }; Body: any }>, reply: FastifyReply) {
+    const data = await warehouseService.linkShipmentToCustomerOrder(request.user.tenantId, request.params.id, request.body || {});
+    return reply.send(formatSuccess(data, `Shipment ${request.params.id} successfully linked to Customer Order ${(request.body as any)?.orderNumber}`));
+  }
+
+  async getShipmentTraceability(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const data = await warehouseService.getShipmentTraceability(request.user.tenantId, request.params.id);
+    return reply.send(formatSuccess(data));
   }
 
   async deleteShipmentOrder(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
     const data = await warehouseService.deleteShipmentOrder(request.user.tenantId, request.params.id);
     return reply.send(formatSuccess(data, `Shipment ${request.params.id} deleted successfully`));
   }
+
   // ==========================================
-  // PICKING & PALLETS CONTROLLERS
+  // SHIPPING: PICK / PACK / SHIP EXECUTION CONTROLLER
   // ==========================================
+
+  async getShipmentExecution(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const data = await warehouseService.getShipmentExecutionDetails(request.user.tenantId, request.params.id);
+    return reply.send(formatSuccess(data));
+  }
+
+  async executeShipmentPick(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
+    const userId = (request.user as any)?.id;
+    const data = await warehouseService.executeShipmentPick(request.user.tenantId, (request.body as any) || {}, userId);
+    return reply.send(formatSuccess(data, data.message || "Pick execution confirmed successfully"));
+  }
+
+  async executeShipmentPack(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
+    const userId = (request.user as any)?.id;
+    const data = await warehouseService.executeShipmentPack(request.user.tenantId, (request.body as any) || {}, userId);
+    return reply.send(formatSuccess(data, data.message || "Pack execution confirmed successfully"));
+  }
+
+  async executeShipmentReady(request: FastifyRequest<{ Body: any; Params?: { id?: string } }>, reply: FastifyReply) {
+    const shipmentId = (request.body as any)?.shipmentId || (request.params as any)?.id;
+    const data = await warehouseService.executeShipmentReadyForDispatch(request.user.tenantId, shipmentId, (request.body as any) || {});
+    return reply.send(formatSuccess(data, data.message || "Shipment marked Ready for Dispatch"));
+  }
+
+  // ==========================================
+  // FEFO PICKING & PALLETS CONTROLLERS
+  // ==========================================
+
+  async calculateFefoPicking(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
+    const data = await warehouseService.calculateFefoPicking(request.user.tenantId, (request.body as any) || {});
+    return reply.send(formatSuccess(data, "Deterministic FEFO picking plan generated"));
+  }
+
+  async allocateLots(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
+    const userId = (request.user as any)?.id;
+    const data = await warehouseService.allocateLotsForOutbound(request.user.tenantId, (request.body as any) || {}, userId);
+    return reply.status(201).send(formatSuccess(data, data.message || "Finished Goods lots allocated successfully"));
+  }
+
+  async listActiveAllocations(request: FastifyRequest, reply: FastifyReply) {
+    const data = await warehouseService.listActiveAllocations(request.user.tenantId);
+    return reply.send(formatSuccess(data));
+  }
 
   async getPickingLists(request: FastifyRequest, reply: FastifyReply) {
     const data = await warehouseService.getPickingLists(request.user.tenantId);

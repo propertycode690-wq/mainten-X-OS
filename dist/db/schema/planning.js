@@ -40,6 +40,7 @@ exports.forecasts = (0, pg_core_1.pgTable)("forecasts", {
 exports.apsSchedules = (0, pg_core_1.pgTable)("aps_schedules", {
     id: (0, pg_core_1.uuid)("id").defaultRandom().primaryKey(),
     tenantId: (0, pg_core_1.uuid)("tenant_id").references(() => tenants_1.tenants.id, { onDelete: "cascade" }).notNull(),
+    companyId: (0, pg_core_1.uuid)("company_id").references(() => tenants_1.companies.id, { onDelete: "set null" }),
     plantId: (0, pg_core_1.uuid)("plant_id").references(() => tenants_1.plants.id, { onDelete: "cascade" }).notNull(),
     lineId: (0, pg_core_1.uuid)("line_id").references(() => masterData_1.productionLines.id, { onDelete: "cascade" }).notNull(),
     shiftId: (0, pg_core_1.uuid)("shift_id").references(() => masterData_1.shifts.id, { onDelete: "set null" }),

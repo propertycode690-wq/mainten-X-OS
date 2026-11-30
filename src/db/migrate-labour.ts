@@ -73,21 +73,7 @@ export async function migrateLabourAndSanitation() {
         updated_at TIMESTAMP DEFAULT NOW()
       );
 
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS rule_id VARCHAR(50);
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS allergen_id VARCHAR(50);
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS allergen_name VARCHAR(255);
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS sku_id VARCHAR(50);
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS sku_code VARCHAR(50);
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS risk_level VARCHAR(100);
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS protocol TEXT;
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS changeover_restriction TEXT;
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS verification_test VARCHAR(255);
-      ALTER TABLE public.allergen_rules ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
-
-      UPDATE public.allergen_rules SET rule_id = rule_code WHERE rule_id IS NULL AND rule_code IS NOT NULL;
-      UPDATE public.allergen_rules SET protocol = cleaning_protocol WHERE protocol IS NULL AND cleaning_protocol IS NOT NULL;
-
-      CREATE INDEX IF NOT EXISTS idx_allergen_rules_rule_id ON public.allergen_rules(rule_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_allergen_rules_rule_id ON public.allergen_rules(rule_id);
       CREATE INDEX IF NOT EXISTS idx_allergen_rules_sku_code ON public.allergen_rules(sku_code);
     `);
 

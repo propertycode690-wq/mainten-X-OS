@@ -1,5 +1,5 @@
 import { pgTable, uuid, varchar, text, timestamp, numeric, integer, jsonb, boolean } from "drizzle-orm/pg-core";
-import { tenants, plants } from "./tenants";
+import { tenants, plants, companies } from "./tenants";
 import { skus, productionLines, shifts } from "./masterData";
 
 export const customerOrders = pgTable("customer_orders", {
@@ -40,6 +40,7 @@ export const forecasts = pgTable("forecasts", {
 export const apsSchedules = pgTable("aps_schedules", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
   plantId: uuid("plant_id").references(() => plants.id, { onDelete: "cascade" }).notNull(),
   lineId: uuid("line_id").references(() => productionLines.id, { onDelete: "cascade" }).notNull(),
   shiftId: uuid("shift_id").references(() => shifts.id, { onDelete: "set null" }),

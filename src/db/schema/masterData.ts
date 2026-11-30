@@ -30,6 +30,7 @@ export const skus = pgTable("skus", {
   barcode: varchar("barcode", { length: 100 }),
   standardCost: numeric("standard_cost", { precision: 12, scale: 4 }).default("0.00"),
   shelfLifeDays: integer("shelf_life_days").default(365),
+  pickingPolicy: varchar("picking_policy", { length: 50 }), // "FEFO", "FIFO"
   minStockLevel: numeric("min_stock_level", { precision: 12, scale: 2 }).default("1000"),
   maxStockLevel: numeric("max_stock_level", { precision: 12, scale: 2 }).default("50000"),
   isActive: boolean("is_active").default(true).notNull(),

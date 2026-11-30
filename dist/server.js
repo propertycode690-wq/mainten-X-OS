@@ -12,11 +12,19 @@ const migrate_qa_release_js_1 = require("./db/migrate-qa-release.js");
 const migrate_qa_disposition_js_1 = require("./db/migrate-qa-disposition.js");
 const migrate_qa_governance_js_1 = require("./db/migrate-qa-governance.js");
 const migrate_maintenance_js_1 = require("./db/migrate-maintenance.js");
-const migrate_labour_js_1 = require("./db/migrate-labour.js");
+const migrate_production_orders_js_1 = require("./db/migrate-production-orders.js");
+const migrate_task34_ccp_evaluation_js_1 = require("./db/migrate-task34-ccp-evaluation.js");
 async function start() {
     const app = await (0, app_js_1.buildApp)();
     // Check database connection
     await (0, database_js_1.checkDatabaseConnection)();
+    // Ensure Production Orders DB schema is verified
+    try {
+        await (0, migrate_production_orders_js_1.runProductionOrdersMigration)();
+    }
+    catch (err) {
+        console.warn("⚠️ Production Orders auto-migration check warning:", err.message);
+    }
     // Ensure Maintenance DB schema (assets columns, spare_parts, pm_schedules, notifications) are verified
     try {
         await (0, migrate_maintenance_js_1.runMaintenanceMigration)();
@@ -38,19 +46,19 @@ async function start() {
     catch (err) {
         console.warn("⚠️ Quality & Sanitation auto-migration check warning:", err.message);
     }
-    // Ensure Labour, Sanitation Classes & Allergen Rules tables are verified
-    try {
-        await (0, migrate_labour_js_1.migrateLabourAndSanitation)();
-    }
-    catch (err) {
-        console.warn("⚠️ Labour & Allergen auto-migration check warning:", err.message);
-    }
     // Ensure Quality Checks DB tables (ccp_checks, process_checks, quality_specs) are verified
     try {
         await (0, migrate_quality_checks_js_1.runQualityChecksMigration)();
     }
     catch (err) {
         console.warn("⚠️ Quality Checks auto-migration check warning:", err.message);
+    }
+    // Ensure Task 34 CCP Evaluation & Revisions DB tables are verified
+    try {
+        await (0, migrate_task34_ccp_evaluation_js_1.runTask34Migration)();
+    }
+    catch (err) {
+        console.warn("⚠️ Task 34 auto-migration check warning:", err.message);
     }
     // Ensure Quality Events DB tables (deviations, quality_holds, ncrs, quality_investigations) are verified
     try {

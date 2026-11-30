@@ -1,7 +1,8 @@
 import { pgTable, uuid, varchar, text, timestamp, numeric, integer, boolean, jsonb, date } from "drizzle-orm/pg-core";
-import { tenants, plants } from "./tenants";
-import { skus } from "./masterData";
+import { tenants, plants, companies } from "./tenants";
+import { skus, boms, bomItems } from "./masterData";
 import { users } from "./users";
+import { productionOrders } from "./production";
 
 export const warehouses = pgTable("warehouses", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -39,7 +40,9 @@ export const inventoryLots = pgTable("inventory_lots", {
   reservedQuantity: numeric("reserved_quantity", { precision: 14, scale: 4 }).default("0.00").notNull(),
   uom: varchar("uom", { length: 50 }).notNull(),
   locationBinId: uuid("location_bin_id").references(() => locationBins.id, { onDelete: "set null" }),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
   mfgDate: timestamp("mfg_date"),
+  receivedDate: timestamp("received_date"),
   expiryDate: timestamp("expiry_date"),
   status: varchar("status", { length: 50 }).default("RELEASED").notNull(), // "RELEASED", "QUARANTINED", "DEPLETED", "EXPIRED"
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -49,18 +52,25 @@ export const inventoryLots = pgTable("inventory_lots", {
 export const inventoryTransactions = pgTable("inventory_transactions", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
   plantId: uuid("plant_id").references(() => plants.id, { onDelete: "cascade" }).notNull(),
   lotId: uuid("lot_id").references(() => inventoryLots.id, { onDelete: "cascade" }).notNull(),
+  skuId: uuid("sku_id").references(() => skus.id, { onDelete: "cascade" }),
+  processingOrderId: uuid("processing_order_id").references(() => productionOrders.id, { onDelete: "cascade" }),
+  actualConsumptionId: uuid("actual_consumption_id").references(() => rawMaterialConsumption.id, { onDelete: "cascade" }),
   type: varchar("type", { length: 50 }).notNull(), // "RECEIPT", "TRANSFER", "RESERVATION", "ISSUE", "CONSUMPTION", "ADJUSTMENT", "SHIPMENT"
   quantity: numeric("quantity", { precision: 14, scale: 4 }).notNull(),
   uom: varchar("uom", { length: 50 }).notNull(),
+  previousQuantity: numeric("previous_quantity", { precision: 14, scale: 4 }),
+  remainingQuantity: numeric("remaining_quantity", { precision: 14, scale: 4 }),
   fromBinId: uuid("from_bin_id").references(() => locationBins.id, { onDelete: "set null" }),
   toBinId: uuid("to_bin_id").references(() => locationBins.id, { onDelete: "set null" }),
-  referenceType: varchar("reference_type", { length: 100 }), // "BATCH_STEP", "PO_RECEIPT", "DISPATCH"
+  referenceType: varchar("reference_type", { length: 100 }), // "BATCH_STEP", "PO_RECEIPT", "DISPATCH", "RAW_MATERIAL_CONSUMPTION"
   referenceId: varchar("reference_id", { length: 255 }),
   notes: text("notes"),
   performedBy: uuid("performed_by").references(() => users.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
 export const goodsReceipts = pgTable("goods_receipts", {
@@ -179,4 +189,84 @@ export const finishedGoods = pgTable("finished_goods", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+export const rawMaterialAllocations = pgTable("raw_material_allocations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "cascade" }).notNull(),
+  processingOrderId: uuid("processing_order_id").references(() => productionOrders.id, { onDelete: "cascade" }).notNull(),
+  skuId: uuid("sku_id").references(() => skus.id, { onDelete: "restrict" }).notNull(),
+  lotId: uuid("lot_id").references(() => inventoryLots.id, { onDelete: "set null" }),
+  materialName: varchar("material_name", { length: 255 }),
+  skuCode: varchar("sku_code", { length: 100 }),
+  requiredQuantity: numeric("required_quantity", { precision: 14, scale: 4 }).notNull(),
+  allocatedQuantity: numeric("allocated_quantity", { precision: 14, scale: 4 }).notNull(),
+  remainingQuantity: numeric("remaining_quantity", { precision: 14, scale: 4 }).notNull(),
+  uom: varchar("uom", { length: 50 }).default("KG").notNull(),
+  status: varchar("status", { length: 50 }).notNull(), // ALLOCATED | PARTIALLY_ALLOCATED | NOT_ALLOCATED
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const rawMaterialReservations = pgTable("raw_material_reservations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "cascade" }).notNull(),
+  processingOrderId: uuid("processing_order_id").references(() => productionOrders.id, { onDelete: "cascade" }).notNull(),
+  skuId: uuid("sku_id").references(() => skus.id, { onDelete: "restrict" }).notNull(),
+  lotId: uuid("lot_id").references(() => inventoryLots.id, { onDelete: "set null" }),
+  materialName: varchar("material_name", { length: 255 }),
+  skuCode: varchar("sku_code", { length: 100 }),
+  requiredQuantity: numeric("required_quantity", { precision: 14, scale: 4 }).notNull(),
+  allocatedQuantity: numeric("allocated_quantity", { precision: 14, scale: 4 }).notNull(),
+  reservedQuantity: numeric("reserved_quantity", { precision: 14, scale: 4 }).notNull(),
+  remainingReservationQuantity: numeric("remaining_reservation_quantity", { precision: 14, scale: 4 }).notNull(),
+  uom: varchar("uom", { length: 50 }).default("KG").notNull(),
+  status: varchar("status", { length: 50 }).notNull(), // RESERVED | PARTIALLY_RESERVED | NOT_RESERVED
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const rawMaterialIngredientSelections = pgTable("raw_material_ingredient_selections", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "cascade" }).notNull(),
+  processingOrderId: uuid("processing_order_id").references(() => productionOrders.id, { onDelete: "cascade" }).notNull(),
+  bomId: uuid("bom_id").references(() => boms.id, { onDelete: "cascade" }).notNull(),
+  bomItemId: uuid("bom_item_id").references(() => bomItems.id, { onDelete: "cascade" }),
+  skuId: uuid("sku_id").references(() => skus.id, { onDelete: "restrict" }).notNull(),
+  lotId: uuid("lot_id").references(() => inventoryLots.id, { onDelete: "set null" }),
+  materialName: varchar("material_name", { length: 255 }),
+  skuCode: varchar("sku_code", { length: 100 }),
+  requiredQuantity: numeric("required_quantity", { precision: 14, scale: 4 }).notNull(),
+  availableQuantity: numeric("available_quantity", { precision: 14, scale: 4 }).default("0.00").notNull(),
+  allocatedQuantity: numeric("allocated_quantity", { precision: 14, scale: 4 }).default("0.00").notNull(),
+  reservedQuantity: numeric("reserved_quantity", { precision: 14, scale: 4 }).default("0.00").notNull(),
+  uom: varchar("uom", { length: 50 }).default("KG").notNull(),
+  status: varchar("status", { length: 50 }).default("SELECTED").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const rawMaterialConsumption = pgTable("raw_material_consumption", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "cascade" }).notNull(),
+  processingOrderId: uuid("processing_order_id").references(() => productionOrders.id, { onDelete: "cascade" }).notNull(),
+  rawMaterialId: uuid("raw_material_id").references(() => skus.id, { onDelete: "cascade" }).notNull(),
+  inventoryLotId: uuid("inventory_lot_id").references(() => inventoryLots.id, { onDelete: "cascade" }).notNull(),
+  quantity: numeric("quantity", { precision: 14, scale: 4 }).notNull(),
+  uom: varchar("uom", { length: 50 }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }).defaultNow().notNull(),
+  inventoryDeducted: boolean("inventory_deducted").default(false).notNull(),
+  inventoryDeductedAt: timestamp("inventory_deducted_at", { withTimezone: true }),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 

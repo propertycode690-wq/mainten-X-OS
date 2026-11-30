@@ -1,15 +1,18 @@
 import { pgTable, uuid, varchar, text, timestamp, numeric, boolean, jsonb, serial, integer } from "drizzle-orm/pg-core";
-import { tenants, plants } from "./tenants";
-import { productionLines } from "./masterData";
-import { batches, productionOrders } from "./production";
+import { tenants, plants, companies } from "./tenants";
+import { productionLines, qualitySpecs } from "./masterData";
+import { batches, productionOrders, processingBatchSteps } from "./production";
 import { users } from "./users";
 
 export const ccpChecks = pgTable("ccp_checks", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
   plantId: uuid("plant_id").references(() => plants.id, { onDelete: "cascade" }),
   lineId: uuid("line_id").references(() => productionLines.id, { onDelete: "cascade" }),
   batchId: uuid("batch_id").references(() => batches.id, { onDelete: "cascade" }),
+  stepId: uuid("step_id").references(() => processingBatchSteps.id, { onDelete: "set null" }),
+  specId: uuid("spec_id").references(() => qualitySpecs.id, { onDelete: "set null" }),
   batchNumber: varchar("batch_number", { length: 100 }),
   lineName: varchar("line_name", { length: 150 }),
   operator: varchar("operator", { length: 150 }),
@@ -20,16 +23,56 @@ export const ccpChecks = pgTable("ccp_checks", {
   correctiveAction: text("corrective_action"),
   ccpCode: varchar("ccp_code", { length: 50 }).notNull(), // "CCP-1", "CCP-2"
   ccpName: varchar("ccp_name", { length: 255 }).notNull(), // "Pasteurizer Thermal Kill Step (≥83.1°C)"
-  targetValue: numeric("target_value", { precision: 10, scale: 3 }).notNull(),
-  actualValue: numeric("actual_value", { precision: 10, scale: 3 }).notNull(),
+  checkType: varchar("check_type", { length: 50 }).default("NUMERIC"), // "NUMERIC", "MANUAL"
+  targetValue: numeric("target_value", { precision: 10, scale: 3 }),
+  actualValue: numeric("actual_value", { precision: 10, scale: 3 }),
+  manualResult: varchar("manual_result", { length: 50 }), // "PASS", "FAIL"
   criticalLimitMin: numeric("critical_limit_min", { precision: 10, scale: 3 }),
   criticalLimitMax: numeric("critical_limit_max", { precision: 10, scale: 3 }),
   uom: varchar("uom", { length: 50 }).notNull(), // "°C", "mm"
-  status: varchar("status", { length: 50 }).notNull(), // "PASS", "FAIL", "CORRECTIVE_ACTION_TAKEN"
+  status: varchar("status", { length: 50 }).default("PENDING").notNull(), // "PENDING", "PASS", "FAIL", "CORRECTIVE_ACTION_TAKEN"
+  evaluationStatus: varchar("evaluation_status", { length: 50 }).default("PENDING"), // "PENDING", "EVALUATED"
+  evaluatedAt: timestamp("evaluated_at", { withTimezone: true }),
+  evaluatedBy: uuid("evaluated_by").references(() => users.id, { onDelete: "set null" }),
+  evaluatedByName: varchar("evaluated_by_name", { length: 150 }),
+  evaluationNotes: text("evaluation_notes"),
+  originalValue: numeric("original_value", { precision: 10, scale: 3 }),
+  originalStatus: varchar("original_status", { length: 50 }),
+  isCorrected: boolean("is_corrected").default(false),
+  correctionReason: text("correction_reason"),
+  correctedBy: uuid("corrected_by").references(() => users.id, { onDelete: "set null" }),
+  correctedByName: varchar("corrected_by_name", { length: 150 }),
+  correctedAt: timestamp("corrected_at", { withTimezone: true }),
+  version: integer("version").default(1),
   operatorId: uuid("operator_id").references(() => users.id, { onDelete: "set null" }),
   verifiedBy: uuid("verified_by").references(() => users.id, { onDelete: "set null" }),
   checkedAt: timestamp("checked_at").defaultNow().notNull(),
   notes: text("notes"),
+});
+
+export const ccpCheckRevisions = pgTable("ccp_check_revisions", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  companyId: uuid("company_id").references(() => companies.id, { onDelete: "set null" }),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "set null" }),
+  batchId: uuid("batch_id").references(() => batches.id, { onDelete: "cascade" }),
+  checkId: uuid("check_id").references(() => ccpChecks.id, { onDelete: "cascade" }),
+  revisionNumber: integer("revision_number").default(1).notNull(),
+  action: varchar("action", { length: 50 }).notNull(), // "EVALUATE", "CORRECTION", "REVISION"
+  checkType: varchar("check_type", { length: 50 }).default("NUMERIC"),
+  measuredValue: numeric("measured_value", { precision: 10, scale: 3 }),
+  manualResult: varchar("manual_result", { length: 50 }),
+  targetValue: numeric("target_value", { precision: 10, scale: 3 }),
+  criticalLimitMin: numeric("critical_limit_min", { precision: 10, scale: 3 }),
+  criticalLimitMax: numeric("critical_limit_max", { precision: 10, scale: 3 }),
+  uom: varchar("uom", { length: 50 }),
+  result: varchar("result", { length: 50 }).notNull(), // "PASS", "FAIL"
+  evaluationNotes: text("evaluation_notes"),
+  correctionReason: text("correction_reason"),
+  evaluatedBy: uuid("evaluated_by").references(() => users.id, { onDelete: "set null" }),
+  evaluatedByName: varchar("evaluated_by_name", { length: 150 }),
+  evaluatedAt: timestamp("evaluated_at", { withTimezone: true }).defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
 });
 
 export const qaReleases = pgTable("qa_releases", {

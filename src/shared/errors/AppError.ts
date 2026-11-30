@@ -48,3 +48,33 @@ export class BusinessRuleError extends AppError {
     super(message, 422, "BUSINESS_RULE_VIOLATION", details);
   }
 }
+
+export class BadRequestError extends AppError {
+  constructor(message = "Bad request", details?: any) {
+    super(message, 400, "BAD_REQUEST", details);
+  }
+}
+
+export class InsufficientInventoryError extends AppError {
+  public availableQuantity: number;
+  public requestedQuantity: number;
+  public uom: string;
+
+  constructor(
+    message: string,
+    availableQuantity: number,
+    requestedQuantity: number,
+    uom: string
+  ) {
+    super(message, 400, "INSUFFICIENT_INVENTORY", {
+      availableQuantity,
+      requestedQuantity,
+      uom,
+    });
+    this.name = "InsufficientInventoryError";
+    this.availableQuantity = availableQuantity;
+    this.requestedQuantity = requestedQuantity;
+    this.uom = uom;
+  }
+}
+

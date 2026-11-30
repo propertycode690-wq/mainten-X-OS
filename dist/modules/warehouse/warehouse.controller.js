@@ -355,16 +355,63 @@ class WarehouseController {
     }
     async dispatchShipmentOrder(request, reply) {
         const id = request.params?.id || request.body?.id || request.body?.shipmentId;
-        const data = await warehouse_service_js_1.warehouseService.dispatchShipmentOrder(request.user.tenantId, id);
+        const data = await warehouse_service_js_1.warehouseService.dispatchShipmentOrder(request.user.tenantId, id, request.body);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, `Shipment ${id} dispatched successfully`));
+    }
+    async getShipmentOrder(request, reply) {
+        const data = await warehouse_service_js_1.warehouseService.getShipmentOrder(request.user.tenantId, request.params.id);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
+    }
+    async linkShipmentToCustomerOrder(request, reply) {
+        const data = await warehouse_service_js_1.warehouseService.linkShipmentToCustomerOrder(request.user.tenantId, request.params.id, request.body || {});
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data, `Shipment ${request.params.id} successfully linked to Customer Order ${request.body?.orderNumber}`));
+    }
+    async getShipmentTraceability(request, reply) {
+        const data = await warehouse_service_js_1.warehouseService.getShipmentTraceability(request.user.tenantId, request.params.id);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
     }
     async deleteShipmentOrder(request, reply) {
         const data = await warehouse_service_js_1.warehouseService.deleteShipmentOrder(request.user.tenantId, request.params.id);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, `Shipment ${request.params.id} deleted successfully`));
     }
     // ==========================================
-    // PICKING & PALLETS CONTROLLERS
+    // SHIPPING: PICK / PACK / SHIP EXECUTION CONTROLLER
     // ==========================================
+    async getShipmentExecution(request, reply) {
+        const data = await warehouse_service_js_1.warehouseService.getShipmentExecutionDetails(request.user.tenantId, request.params.id);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
+    }
+    async executeShipmentPick(request, reply) {
+        const userId = request.user?.id;
+        const data = await warehouse_service_js_1.warehouseService.executeShipmentPick(request.user.tenantId, request.body || {}, userId);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message || "Pick execution confirmed successfully"));
+    }
+    async executeShipmentPack(request, reply) {
+        const userId = request.user?.id;
+        const data = await warehouse_service_js_1.warehouseService.executeShipmentPack(request.user.tenantId, request.body || {}, userId);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message || "Pack execution confirmed successfully"));
+    }
+    async executeShipmentReady(request, reply) {
+        const shipmentId = request.body?.shipmentId || request.params?.id;
+        const data = await warehouse_service_js_1.warehouseService.executeShipmentReadyForDispatch(request.user.tenantId, shipmentId, request.body || {});
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message || "Shipment marked Ready for Dispatch"));
+    }
+    // ==========================================
+    // FEFO PICKING & PALLETS CONTROLLERS
+    // ==========================================
+    async calculateFefoPicking(request, reply) {
+        const data = await warehouse_service_js_1.warehouseService.calculateFefoPicking(request.user.tenantId, request.body || {});
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data, "Deterministic FEFO picking plan generated"));
+    }
+    async allocateLots(request, reply) {
+        const userId = request.user?.id;
+        const data = await warehouse_service_js_1.warehouseService.allocateLotsForOutbound(request.user.tenantId, request.body || {}, userId);
+        return reply.status(201).send((0, responseFormatter_js_1.formatSuccess)(data, data.message || "Finished Goods lots allocated successfully"));
+    }
+    async listActiveAllocations(request, reply) {
+        const data = await warehouse_service_js_1.warehouseService.listActiveAllocations(request.user.tenantId);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
+    }
     async getPickingLists(request, reply) {
         const data = await warehouse_service_js_1.warehouseService.getPickingLists(request.user.tenantId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data));

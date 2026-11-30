@@ -300,6 +300,12 @@ export class DashboardsController {
     return reply.code(201).send(formatSuccess(data, data.message));
   }
 
+  async deleteEscalation(request: FastifyRequest, reply: FastifyReply) {
+    const { id } = request.params as { id: string };
+    const data = await dashboardsService.deleteEscalation(request.user.tenantId, id);
+    return reply.send(formatSuccess(data, data.message));
+  }
+
   // ─── Notifications ─────────────────────────────────────────────────────────
   async getNotifications(request: FastifyRequest, reply: FastifyReply) {
     const data = await dashboardsService.getNotifications(request.user.tenantId);

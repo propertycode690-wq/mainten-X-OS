@@ -252,6 +252,11 @@ class DashboardsController {
         const data = await dashboards_service_js_1.dashboardsService.attachEscalationEvidence(request.user.tenantId, id, body);
         return reply.code(201).send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
+    async deleteEscalation(request, reply) {
+        const { id } = request.params;
+        const data = await dashboards_service_js_1.dashboardsService.deleteEscalation(request.user.tenantId, id);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
+    }
     // ─── Notifications ─────────────────────────────────────────────────────────
     async getNotifications(request, reply) {
         const data = await dashboards_service_js_1.dashboardsService.getNotifications(request.user.tenantId);

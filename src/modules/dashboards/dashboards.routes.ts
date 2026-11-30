@@ -105,6 +105,8 @@ export async function dashboardsRoutes(fastify: FastifyInstance) {
 
   fastify.post("/linelead/escalations/:id/evidence", { schema: { tags: ["Dashboards & Executive"], summary: "Attach RCA 2.0 Evidence to Escalation" } }, dashboardsController.attachEscalationEvidence.bind(dashboardsController));
 
+  fastify.delete("/linelead/escalations/:id", { schema: { tags: ["Dashboards & Executive"], summary: "Delete P1 Escalation" } }, dashboardsController.deleteEscalation.bind(dashboardsController));
+
   // ─── Notification Routes ───────────────────────────────────────────────────
   fastify.get("/linelead/notifications", { schema: { tags: ["Dashboards & Executive"], summary: "Get Line Lead Notifications" } }, dashboardsController.getNotifications.bind(dashboardsController));
 

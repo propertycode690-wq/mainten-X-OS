@@ -1,5 +1,6 @@
 import { FastifyInstance } from "fastify";
 import { planningController } from "./planning.controller.js";
+import { productionController } from "../production/production.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
 
 export async function planningRoutes(fastify: FastifyInstance) {
@@ -148,6 +149,55 @@ export async function planningRoutes(fastify: FastifyInstance) {
   fastify.get("/processing-batches", { schema: { tags: ["Planning & Demand"], summary: "List Processing Batches" } }, planningController.getProcessingBatches.bind(planningController));
   fastify.post("/processing-batches", { schema: { tags: ["Planning & Demand"], summary: "Create Processing Batch" } }, planningController.createProcessingBatch.bind(planningController));
   fastify.post("/processing-batches/link", { schema: { tags: ["Planning & Demand"], summary: "Link Processing Batch to Packaging Order" } }, planningController.linkBatchToPackagingOrder.bind(planningController));
+
+  // Processing Batch Steps (Task 22)
+  fastify.post("/processing-batches/:batchId/steps/generate", { schema: { tags: ["Planning & Demand"], summary: "Generate Processing Batch Steps from Routing" } }, productionController.generateProcessingBatchSteps.bind(productionController));
+  fastify.get("/processing-batches/:batchId/steps", { schema: { tags: ["Planning & Demand"], summary: "Get Processing Batch Steps" } }, productionController.getProcessingBatchSteps.bind(productionController));
+
+  // Recipe Execution (Task 23)
+  fastify.post("/processing-batches/:batchId/recipe-execution/start", { schema: { tags: ["Planning & Demand"], summary: "Start Recipe Execution for Processing Batch" } }, productionController.startRecipeExecution.bind(productionController));
+  fastify.get("/processing-batches/:batchId/recipe-execution", { schema: { tags: ["Planning & Demand"], summary: "Get Recipe Execution for Processing Batch" } }, productionController.getRecipeExecution.bind(productionController));
+
+  // Weighing (Task 24)
+  fastify.post("/processing-batches/:batchId/weighing", { schema: { tags: ["Planning & Demand"], summary: "Record Actual Weighed Quantity for Recipe Components" } }, productionController.recordBatchWeighing.bind(productionController));
+  fastify.get("/processing-batches/:batchId/weighing", { schema: { tags: ["Planning & Demand"], summary: "Get Actual Weighed Records for Processing Batch" } }, productionController.getBatchWeighings.bind(productionController));
+
+  // Process Parameters (Task 25)
+  fastify.get("/processing-batches/:batchId/process-parameters", { schema: { tags: ["Planning & Demand"], summary: "Get Process Parameters for Processing Batch" } }, productionController.getBatchProcessParameters.bind(productionController));
+  fastify.get("/processing-batches/:batchId/steps/:stepId/process-parameters", { schema: { tags: ["Planning & Demand"], summary: "Get Process Parameters for Batch Step" } }, productionController.getBatchProcessParameters.bind(productionController));
+  fastify.post("/processing-batches/:batchId/steps/:stepId/process-parameters", { schema: { tags: ["Planning & Demand"], summary: "Record Process Parameters for Batch Step" } }, productionController.recordBatchProcessParameters.bind(productionController));
+
+  // Processing Time Recording (Task 27)
+  fastify.post("/processing-batches/:batchId/steps/:stepId/time/start", { schema: { tags: ["Planning & Demand"], summary: "Start Processing Time for Batch Step" } }, productionController.startBatchStepProcessingTime.bind(productionController));
+  fastify.post("/processing-batches/:batchId/steps/:stepId/time/stop", { schema: { tags: ["Planning & Demand"], summary: "Stop Processing Time for Batch Step" } }, productionController.stopBatchStepProcessingTime.bind(productionController));
+  fastify.get("/processing-batches/:batchId/processing-time", { schema: { tags: ["Planning & Demand"], summary: "Get Processing Time Records for Batch" } }, productionController.getBatchProcessingTimes.bind(productionController));
+  fastify.get("/processing-batches/:batchId/steps/:stepId/processing-time", { schema: { tags: ["Planning & Demand"], summary: "Get Processing Time Records for Batch Step" } }, productionController.getBatchProcessingTimes.bind(productionController));
+
+  // Yield Recording (Task 28)
+  fastify.post("/processing-batches/:batchId/yield", { schema: { tags: ["Planning & Demand"], summary: "Record Actual Yield for Processing Batch" } }, productionController.recordBatchYield.bind(productionController));
+  fastify.get("/processing-batches/:batchId/yield", { schema: { tags: ["Planning & Demand"], summary: "Get Actual Yield Records and Calculations for Processing Batch" } }, productionController.getBatchYield.bind(productionController));
+
+  // Scrap / Loss Recording (Task 29)
+  fastify.post("/processing-batches/:batchId/scrap-loss", { schema: { tags: ["Planning & Demand"], summary: "Record Scrap / Loss for Processing Batch" } }, productionController.recordBatchScrapLoss.bind(productionController));
+  fastify.get("/processing-batches/:batchId/scrap-loss", { schema: { tags: ["Planning & Demand"], summary: "Get Scrap / Loss Records and Summary for Processing Batch" } }, productionController.getBatchScrapLoss.bind(productionController));
+
+  // Equipment Usage Recording (Task 30)
+  fastify.post("/processing-batches/:batchId/equipment-usage", { schema: { tags: ["Planning & Demand"], summary: "Record Equipment Usage for Processing Batch" } }, productionController.recordBatchEquipmentUsage.bind(productionController));
+  fastify.get("/processing-batches/:batchId/equipment-usage", { schema: { tags: ["Planning & Demand"], summary: "Get Equipment Usage Records and Available Equipment for Processing Batch" } }, productionController.getBatchEquipmentUsage.bind(productionController));
+
+  // Labour Recording (Task 31)
+  fastify.post("/processing-batches/:batchId/labour", { schema: { tags: ["Planning & Demand"], summary: "Record Labour for Processing Batch" } }, productionController.recordBatchLabour.bind(productionController));
+  fastify.get("/processing-batches/:batchId/labour", { schema: { tags: ["Planning & Demand"], summary: "Get Labour Records and Available Employees for Processing Batch" } }, productionController.getBatchLabour.bind(productionController));
+
+  // Batch Completion (Task 32)
+  fastify.get("/processing-batches/:batchId/completion-readiness", { schema: { tags: ["Planning & Demand"], summary: "Get Processing Batch Completion Readiness & Checklist" } }, productionController.getBatchCompletionReadiness.bind(productionController));
+  fastify.post("/processing-batches/:batchId/complete", { schema: { tags: ["Planning & Demand"], summary: "Complete Processing Batch" } }, productionController.completeProcessingBatch.bind(productionController));
+
+  // CCP Checks & Pass / Fail Evaluation (Task 34)
+  fastify.get("/processing-batches/:batchId/ccp-checks", { schema: { tags: ["Planning & Demand"], summary: "Get Processing Batch CCP Checks" } }, productionController.getBatchCcpChecks.bind(productionController));
+  fastify.post("/processing-batches/:batchId/ccp-checks", { schema: { tags: ["Planning & Demand"], summary: "Record Processing Batch CCP Check" } }, productionController.recordBatchCcpCheck.bind(productionController));
+  fastify.post("/processing-batches/:batchId/ccp-checks/:checkId/evaluate", { schema: { tags: ["Planning & Demand"], summary: "Evaluate CCP Check Pass / Fail" } }, productionController.evaluateCcpCheck.bind(productionController));
+  fastify.post("/processing-batches/:batchId/ccp-checks/:checkId/correct", { schema: { tags: ["Planning & Demand"], summary: "Correct CCP Check Result" } }, productionController.evaluateCcpCheck.bind(productionController));
 }
 
 

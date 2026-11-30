@@ -31,6 +31,7 @@ exports.skus = (0, pg_core_1.pgTable)("skus", {
     barcode: (0, pg_core_1.varchar)("barcode", { length: 100 }),
     standardCost: (0, pg_core_1.numeric)("standard_cost", { precision: 12, scale: 4 }).default("0.00"),
     shelfLifeDays: (0, pg_core_1.integer)("shelf_life_days").default(365),
+    pickingPolicy: (0, pg_core_1.varchar)("picking_policy", { length: 50 }), // "FEFO", "FIFO"
     minStockLevel: (0, pg_core_1.numeric)("min_stock_level", { precision: 12, scale: 2 }).default("1000"),
     maxStockLevel: (0, pg_core_1.numeric)("max_stock_level", { precision: 12, scale: 2 }).default("50000"),
     isActive: (0, pg_core_1.boolean)("is_active").default(true).notNull(),

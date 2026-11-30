@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.BusinessRuleError = exports.ValidationError = exports.ConflictError = exports.ForbiddenError = exports.UnauthorizedError = exports.NotFoundError = exports.AppError = void 0;
+exports.InsufficientInventoryError = exports.BadRequestError = exports.BusinessRuleError = exports.ValidationError = exports.ConflictError = exports.ForbiddenError = exports.UnauthorizedError = exports.NotFoundError = exports.AppError = void 0;
 class AppError extends Error {
     statusCode;
     code;
@@ -51,3 +51,26 @@ class BusinessRuleError extends AppError {
     }
 }
 exports.BusinessRuleError = BusinessRuleError;
+class BadRequestError extends AppError {
+    constructor(message = "Bad request", details) {
+        super(message, 400, "BAD_REQUEST", details);
+    }
+}
+exports.BadRequestError = BadRequestError;
+class InsufficientInventoryError extends AppError {
+    availableQuantity;
+    requestedQuantity;
+    uom;
+    constructor(message, availableQuantity, requestedQuantity, uom) {
+        super(message, 400, "INSUFFICIENT_INVENTORY", {
+            availableQuantity,
+            requestedQuantity,
+            uom,
+        });
+        this.name = "InsufficientInventoryError";
+        this.availableQuantity = availableQuantity;
+        this.requestedQuantity = requestedQuantity;
+        this.uom = uom;
+    }
+}
+exports.InsufficientInventoryError = InsufficientInventoryError;

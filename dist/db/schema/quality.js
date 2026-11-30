@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.qaCertifications = exports.qaProfiles = exports.qaNotifications = exports.qaReports = exports.qaAuditTrail = exports.qaDispositionRecords = exports.qaApprovedReleases = exports.qaReleaseQueue = exports.batchQualityRecords = exports.batchHistory = exports.batchQualityReviews = exports.qualityInvestigations = exports.ncrs = exports.processChecks = exports.cleaningVerifications = exports.lineReadiness = exports.allergenAudits = exports.sanitationCipConfig = exports.sanitationCipSteps = exports.preopChecks = exports.productChecks = exports.capaRecords = exports.deviations = exports.qualityHolds = exports.qaReleases = exports.ccpChecks = void 0;
+exports.qaCertifications = exports.qaProfiles = exports.qaNotifications = exports.qaReports = exports.qaAuditTrail = exports.qaDispositionRecords = exports.qaApprovedReleases = exports.qaReleaseQueue = exports.batchQualityRecords = exports.batchHistory = exports.batchQualityReviews = exports.qualityInvestigations = exports.ncrs = exports.processChecks = exports.cleaningVerifications = exports.lineReadiness = exports.allergenAudits = exports.sanitationCipConfig = exports.sanitationCipSteps = exports.preopChecks = exports.productChecks = exports.capaRecords = exports.deviations = exports.qualityHolds = exports.qaReleases = exports.ccpCheckRevisions = exports.ccpChecks = void 0;
 const pg_core_1 = require("drizzle-orm/pg-core");
 const tenants_1 = require("./tenants");
 const masterData_1 = require("./masterData");
@@ -9,9 +9,12 @@ const users_1 = require("./users");
 exports.ccpChecks = (0, pg_core_1.pgTable)("ccp_checks", {
     id: (0, pg_core_1.uuid)("id").defaultRandom().primaryKey(),
     tenantId: (0, pg_core_1.uuid)("tenant_id").references(() => tenants_1.tenants.id, { onDelete: "cascade" }),
+    companyId: (0, pg_core_1.uuid)("company_id").references(() => tenants_1.companies.id, { onDelete: "set null" }),
     plantId: (0, pg_core_1.uuid)("plant_id").references(() => tenants_1.plants.id, { onDelete: "cascade" }),
     lineId: (0, pg_core_1.uuid)("line_id").references(() => masterData_1.productionLines.id, { onDelete: "cascade" }),
     batchId: (0, pg_core_1.uuid)("batch_id").references(() => production_1.batches.id, { onDelete: "cascade" }),
+    stepId: (0, pg_core_1.uuid)("step_id").references(() => production_1.processingBatchSteps.id, { onDelete: "set null" }),
+    specId: (0, pg_core_1.uuid)("spec_id").references(() => masterData_1.qualitySpecs.id, { onDelete: "set null" }),
     batchNumber: (0, pg_core_1.varchar)("batch_number", { length: 100 }),
     lineName: (0, pg_core_1.varchar)("line_name", { length: 150 }),
     operator: (0, pg_core_1.varchar)("operator", { length: 150 }),
@@ -22,16 +25,55 @@ exports.ccpChecks = (0, pg_core_1.pgTable)("ccp_checks", {
     correctiveAction: (0, pg_core_1.text)("corrective_action"),
     ccpCode: (0, pg_core_1.varchar)("ccp_code", { length: 50 }).notNull(), // "CCP-1", "CCP-2"
     ccpName: (0, pg_core_1.varchar)("ccp_name", { length: 255 }).notNull(), // "Pasteurizer Thermal Kill Step (≥83.1°C)"
-    targetValue: (0, pg_core_1.numeric)("target_value", { precision: 10, scale: 3 }).notNull(),
-    actualValue: (0, pg_core_1.numeric)("actual_value", { precision: 10, scale: 3 }).notNull(),
+    checkType: (0, pg_core_1.varchar)("check_type", { length: 50 }).default("NUMERIC"), // "NUMERIC", "MANUAL"
+    targetValue: (0, pg_core_1.numeric)("target_value", { precision: 10, scale: 3 }),
+    actualValue: (0, pg_core_1.numeric)("actual_value", { precision: 10, scale: 3 }),
+    manualResult: (0, pg_core_1.varchar)("manual_result", { length: 50 }), // "PASS", "FAIL"
     criticalLimitMin: (0, pg_core_1.numeric)("critical_limit_min", { precision: 10, scale: 3 }),
     criticalLimitMax: (0, pg_core_1.numeric)("critical_limit_max", { precision: 10, scale: 3 }),
     uom: (0, pg_core_1.varchar)("uom", { length: 50 }).notNull(), // "°C", "mm"
-    status: (0, pg_core_1.varchar)("status", { length: 50 }).notNull(), // "PASS", "FAIL", "CORRECTIVE_ACTION_TAKEN"
+    status: (0, pg_core_1.varchar)("status", { length: 50 }).default("PENDING").notNull(), // "PENDING", "PASS", "FAIL", "CORRECTIVE_ACTION_TAKEN"
+    evaluationStatus: (0, pg_core_1.varchar)("evaluation_status", { length: 50 }).default("PENDING"), // "PENDING", "EVALUATED"
+    evaluatedAt: (0, pg_core_1.timestamp)("evaluated_at", { withTimezone: true }),
+    evaluatedBy: (0, pg_core_1.uuid)("evaluated_by").references(() => users_1.users.id, { onDelete: "set null" }),
+    evaluatedByName: (0, pg_core_1.varchar)("evaluated_by_name", { length: 150 }),
+    evaluationNotes: (0, pg_core_1.text)("evaluation_notes"),
+    originalValue: (0, pg_core_1.numeric)("original_value", { precision: 10, scale: 3 }),
+    originalStatus: (0, pg_core_1.varchar)("original_status", { length: 50 }),
+    isCorrected: (0, pg_core_1.boolean)("is_corrected").default(false),
+    correctionReason: (0, pg_core_1.text)("correction_reason"),
+    correctedBy: (0, pg_core_1.uuid)("corrected_by").references(() => users_1.users.id, { onDelete: "set null" }),
+    correctedByName: (0, pg_core_1.varchar)("corrected_by_name", { length: 150 }),
+    correctedAt: (0, pg_core_1.timestamp)("corrected_at", { withTimezone: true }),
+    version: (0, pg_core_1.integer)("version").default(1),
     operatorId: (0, pg_core_1.uuid)("operator_id").references(() => users_1.users.id, { onDelete: "set null" }),
     verifiedBy: (0, pg_core_1.uuid)("verified_by").references(() => users_1.users.id, { onDelete: "set null" }),
     checkedAt: (0, pg_core_1.timestamp)("checked_at").defaultNow().notNull(),
     notes: (0, pg_core_1.text)("notes"),
+});
+exports.ccpCheckRevisions = (0, pg_core_1.pgTable)("ccp_check_revisions", {
+    id: (0, pg_core_1.uuid)("id").defaultRandom().primaryKey(),
+    tenantId: (0, pg_core_1.uuid)("tenant_id").references(() => tenants_1.tenants.id, { onDelete: "cascade" }),
+    companyId: (0, pg_core_1.uuid)("company_id").references(() => tenants_1.companies.id, { onDelete: "set null" }),
+    plantId: (0, pg_core_1.uuid)("plant_id").references(() => tenants_1.plants.id, { onDelete: "set null" }),
+    batchId: (0, pg_core_1.uuid)("batch_id").references(() => production_1.batches.id, { onDelete: "cascade" }),
+    checkId: (0, pg_core_1.uuid)("check_id").references(() => exports.ccpChecks.id, { onDelete: "cascade" }),
+    revisionNumber: (0, pg_core_1.integer)("revision_number").default(1).notNull(),
+    action: (0, pg_core_1.varchar)("action", { length: 50 }).notNull(), // "EVALUATE", "CORRECTION", "REVISION"
+    checkType: (0, pg_core_1.varchar)("check_type", { length: 50 }).default("NUMERIC"),
+    measuredValue: (0, pg_core_1.numeric)("measured_value", { precision: 10, scale: 3 }),
+    manualResult: (0, pg_core_1.varchar)("manual_result", { length: 50 }),
+    targetValue: (0, pg_core_1.numeric)("target_value", { precision: 10, scale: 3 }),
+    criticalLimitMin: (0, pg_core_1.numeric)("critical_limit_min", { precision: 10, scale: 3 }),
+    criticalLimitMax: (0, pg_core_1.numeric)("critical_limit_max", { precision: 10, scale: 3 }),
+    uom: (0, pg_core_1.varchar)("uom", { length: 50 }),
+    result: (0, pg_core_1.varchar)("result", { length: 50 }).notNull(), // "PASS", "FAIL"
+    evaluationNotes: (0, pg_core_1.text)("evaluation_notes"),
+    correctionReason: (0, pg_core_1.text)("correction_reason"),
+    evaluatedBy: (0, pg_core_1.uuid)("evaluated_by").references(() => users_1.users.id, { onDelete: "set null" }),
+    evaluatedByName: (0, pg_core_1.varchar)("evaluated_by_name", { length: 150 }),
+    evaluatedAt: (0, pg_core_1.timestamp)("evaluated_at", { withTimezone: true }).defaultNow(),
+    createdAt: (0, pg_core_1.timestamp)("created_at", { withTimezone: true }).defaultNow(),
 });
 exports.qaReleases = (0, pg_core_1.pgTable)("qa_releases", {
     id: (0, pg_core_1.uuid)("id").defaultRandom().primaryKey(),

@@ -127,13 +127,24 @@ export async function warehouseRoutes(fastify: FastifyInstance) {
   // Outbound Shipping Orders & Logistics
   fastify.get("/shipping/orders", { schema: { tags: ["Warehouse & Shipping"], summary: "List Outbound Shipping Orders & Logistics Manifest" } }, warehouseController.listShipmentOrders.bind(warehouseController));
   fastify.get("/shipping", { schema: { tags: ["Warehouse & Shipping"], summary: "List Outbound Shipping Orders (Alias)" } }, warehouseController.listShipmentOrders.bind(warehouseController));
+  fastify.get("/shipping/orders/:id", { schema: { tags: ["Warehouse & Shipping"], summary: "Get Specific Outbound Shipment Order with Customer Order Details" } }, warehouseController.getShipmentOrder.bind(warehouseController));
+  fastify.get("/shipping/orders/:id/traceability", { schema: { tags: ["Warehouse & Shipping"], summary: "Get Complete Customer Order -> Shipment Order -> FG Lot Traceability" } }, warehouseController.getShipmentTraceability.bind(warehouseController));
   fastify.post("/shipping/orders", { schema: { tags: ["Warehouse & Shipping"], summary: "Create Outbound Shipment Order" } }, warehouseController.createShipmentOrder.bind(warehouseController));
   fastify.put("/shipping/orders/:id", { schema: { tags: ["Warehouse & Shipping"], summary: "Update Outbound Shipment Order" } }, warehouseController.updateShipmentOrder.bind(warehouseController));
+  fastify.post("/shipping/orders/:id/link-order", { schema: { tags: ["Warehouse & Shipping"], summary: "Link Shipment Order to Customer Order" } }, warehouseController.linkShipmentToCustomerOrder.bind(warehouseController));
   fastify.delete("/shipping/orders/:id", { schema: { tags: ["Warehouse & Shipping"], summary: "Delete Outbound Shipment Order" } }, warehouseController.deleteShipmentOrder.bind(warehouseController));
-  fastify.delete("/shipping/:id", { schema: { tags: ["Warehouse & Shipping"], summary: "Delete Outbound Shipment Order (Alias)" } }, warehouseController.deleteShipmentOrder.bind(warehouseController));
   fastify.post("/shipping/orders/:id/dispatch", { schema: { tags: ["Warehouse & Shipping"], summary: "Dispatch Outbound Shipment" } }, warehouseController.dispatchShipmentOrder.bind(warehouseController));
+  fastify.get("/shipping/execution/:id", { schema: { tags: ["Warehouse & Shipping"], summary: "Get Shipment Pick/Pack/Ship Execution Details" } }, warehouseController.getShipmentExecution.bind(warehouseController));
+  fastify.post("/shipping/execution/pick", { schema: { tags: ["Warehouse & Shipping"], summary: "Execute Finished Goods Item Pick" } }, warehouseController.executeShipmentPick.bind(warehouseController));
+  fastify.post("/shipping/execution/pack", { schema: { tags: ["Warehouse & Shipping"], summary: "Execute Finished Goods Package/Pallet Pack" } }, warehouseController.executeShipmentPack.bind(warehouseController));
+  fastify.post("/shipping/execution/ready", { schema: { tags: ["Warehouse & Shipping"], summary: "Mark Shipment Order Ready for Dispatch" } }, warehouseController.executeShipmentReady.bind(warehouseController));
 
   // Warehouse Picking Lists & Execution
+  fastify.post("/picking/fefo/calculate", { schema: { tags: ["Warehouse & Picking"], summary: "Calculate Deterministic FEFO Picking Allocation Plan" } }, warehouseController.calculateFefoPicking.bind(warehouseController));
+  fastify.post("/picking/fefo", { schema: { tags: ["Warehouse & Picking"], summary: "Calculate Deterministic FEFO Picking Allocation Plan (Alias)" } }, warehouseController.calculateFefoPicking.bind(warehouseController));
+  fastify.post("/picking/allocate", { schema: { tags: ["Warehouse & Picking"], summary: "Commit FEFO Finished Goods Lot Allocation & Reservation" } }, warehouseController.allocateLots.bind(warehouseController));
+  fastify.post("/picking/allocation", { schema: { tags: ["Warehouse & Picking"], summary: "Commit FEFO Lot Allocation (Alias)" } }, warehouseController.allocateLots.bind(warehouseController));
+  fastify.get("/picking/allocations", { schema: { tags: ["Warehouse & Picking"], summary: "List Active Outbound Lot Allocations & Reservations" } }, warehouseController.listActiveAllocations.bind(warehouseController));
   fastify.get("/picking/lists", { schema: { tags: ["Warehouse & Picking"], summary: "List Active Warehouse Picking Lists" } }, warehouseController.getPickingLists.bind(warehouseController));
   fastify.get("/picking", { schema: { tags: ["Warehouse & Picking"], summary: "List Active Picking Orders (Alias)" } }, warehouseController.getPickingLists.bind(warehouseController));
   fastify.post("/picking/lists/start", { schema: { tags: ["Warehouse & Picking"], summary: "Start Picking List Order" } }, warehouseController.startPickingList.bind(warehouseController));
