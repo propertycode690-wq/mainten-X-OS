@@ -97,10 +97,23 @@ async function start() {
   }
 
   try {
-    const address = await app.listen({
-      port: env.PORT,
-      host: env.HOST,
-    });
+    let address: string;
+    try {
+      address = await app.listen({
+        port: env.PORT,
+        host: env.HOST,
+      });
+    } catch (listenErr: any) {
+      if (listenErr?.code === "EADDRNOTAVAIL" && env.HOST !== "0.0.0.0") {
+        console.warn(`⚠️ Cannot bind to HOST "${env.HOST}" (EADDRNOTAVAIL). Falling back to 0.0.0.0:${env.PORT}`);
+        address = await app.listen({
+          port: env.PORT,
+          host: "0.0.0.0",
+        });
+      } else {
+        throw listenErr;
+      }
+    }
 
     console.log(`
   🚀 ==========================================================

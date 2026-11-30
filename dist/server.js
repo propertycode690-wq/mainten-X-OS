@@ -96,10 +96,25 @@ async function start() {
         console.warn("⚠️ QA Governance auto-migration check warning:", err.message);
     }
     try {
-        const address = await app.listen({
-            port: env_js_1.env.PORT,
-            host: env_js_1.env.HOST,
-        });
+        let address;
+        try {
+            address = await app.listen({
+                port: env_js_1.env.PORT,
+                host: env_js_1.env.HOST,
+            });
+        }
+        catch (listenErr) {
+            if (listenErr?.code === "EADDRNOTAVAIL" && env_js_1.env.HOST !== "0.0.0.0") {
+                console.warn(`⚠️ Cannot bind to HOST "${env_js_1.env.HOST}" (EADDRNOTAVAIL). Falling back to 0.0.0.0:${env_js_1.env.PORT}`);
+                address = await app.listen({
+                    port: env_js_1.env.PORT,
+                    host: "0.0.0.0",
+                });
+            }
+            else {
+                throw listenErr;
+            }
+        }
         console.log(`
   🚀 ==========================================================
   🏭 MAINTENX OS — MANUFACTURING OPERATIONS BACKEND ACTIVE
