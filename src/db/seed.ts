@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { db, pool } from "../config/database.js";
 import {
   tenants,
@@ -96,7 +96,13 @@ export async function runDatabaseSeed() {
 
     const seededRoles: Record<string, any> = {};
     for (const r of roleDefinitions) {
-      let [existingRole] = await db.select().from(roles).where(eq(roles.code, r.code)).limit(1);
+      // Role codes are tenant-scoped in practice. Reusing a role found only by
+      // code can attach a new tenant's user to another tenant's role and make
+      // authentication correctly reject that user as roleless.
+      let [existingRole] = await db.select().from(roles).where(and(
+        eq(roles.code, r.code),
+        or(eq(roles.tenantId, demoTenant.id), isNull(roles.tenantId))
+      )).limit(1);
       if (!existingRole) {
         [existingRole] = await db
           .insert(roles)

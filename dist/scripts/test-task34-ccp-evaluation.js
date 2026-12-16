@@ -265,8 +265,6 @@ async function runTask34Tests() {
             notes: "Thermal probe at sensor head 3"
         }, qaUser);
         assert(record1.success === true, "34.01", "Recorded CCP check successfully created");
-        if (!("check" in record1))
-            throw new Error("Expected pending check");
         assert(record1.check.status === "PENDING", "34.02", "Initial status is PENDING prior to evaluation");
         assert(record1.check.version === 1, "34.03", "Initial version is 1");
         const checkId1 = record1.check.id;
@@ -310,8 +308,6 @@ async function runTask34Tests() {
             stepId: batchStep.id,
             notes: "Mid-cycle sensor check"
         }, qaUser);
-        if (!("check" in record2))
-            throw new Error("Expected pending check");
         const checkId2 = record2.check.id;
         const eval2 = await production_service_1.productionService.evaluateCcpCheck(tenantId, batchId, checkId2, {
             measuredValue: 81.2,
@@ -340,8 +336,6 @@ async function runTask34Tests() {
             uom: "mm",
             notes: "Ferrous test card"
         }, qaUser);
-        if (!("check" in record3))
-            throw new Error("Expected pending check");
         const evalMaxBreach = await production_service_1.productionService.evaluateCcpCheck(tenantId, batchId, record3.check.id, {
             measuredValue: 2.2, // > 1.5mm max!
             uom: "mm",
@@ -359,8 +353,6 @@ async function runTask34Tests() {
             uom: "N/A",
             notes: "Post-vacuum visual seal inspection"
         }, qaUser);
-        if (!("check" in manualCheck))
-            throw new Error("Expected pending check");
         // 4A: Reject manual check without explicit result
         let errorManualNoResult = false;
         try {
@@ -402,8 +394,6 @@ async function runTask34Tests() {
             checkType: "MANUAL",
             uom: "N/A"
         }, qaUser);
-        if (!("check" in manualFailCheck))
-            throw new Error("Expected pending check");
         const evalManualFail = await production_service_1.productionService.evaluateCcpCheck(tenantId, batchId, manualFailCheck.check.id, {
             manualResult: "FAIL",
             notes: "Lateral flow strip positive for trace soy allergen residue at infeed hopper"
@@ -422,8 +412,6 @@ async function runTask34Tests() {
             criticalLimitMax: 90,
             uom: "°C"
         }, qaUser);
-        if (!("check" in emptyCheck))
-            throw new Error("Expected pending check");
         let errorNoMeasure = false;
         try {
             await production_service_1.productionService.evaluateCcpCheck(tenantId, batchId, emptyCheck.check.id, {

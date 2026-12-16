@@ -21,6 +21,7 @@ exports.plants = (0, pg_core_1.pgTable)("plants", {
     state: (0, pg_core_1.varchar)("state", { length: 100 }),
     country: (0, pg_core_1.varchar)("country", { length: 100 }).default("India"),
     timezone: (0, pg_core_1.varchar)("timezone", { length: 100 }).default("Asia/Kolkata").notNull(),
+    dailyCapacity: (0, pg_core_1.varchar)("daily_capacity", { length: 100 }).default("350,000 Units/Day"),
     isActive: (0, pg_core_1.boolean)("is_active").default(true).notNull(),
     createdAt: (0, pg_core_1.timestamp)("created_at").defaultNow().notNull(),
     updatedAt: (0, pg_core_1.timestamp)("updated_at").defaultNow().notNull(),

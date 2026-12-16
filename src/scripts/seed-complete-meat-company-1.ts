@@ -4,7 +4,7 @@ async function seedCompleteMeatCompany() {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    console.log('=== STARTING COMPLETE CLIENT MIGRATION FOR MEAT COMPANY 1 ===');
+    console.log('=== STARTING COMPLETE CLIENT MIGRATION FOR DEMO MANUFACTURING CORP. ===');
 
     const tenantId = '0f63be8b-52aa-4e6b-ab83-1d5477328262';
     const plantId = '6869789b-32d4-4911-bf29-74a9e338f14a';
@@ -13,22 +13,22 @@ async function seedCompleteMeatCompany() {
     await client.query(`DELETE FROM staff WHERE name ILIKE '%abc%' OR employee_code LIKE '%976%';`);
     console.log('✅ Purged test/manual employee entries');
 
-    // 2. Update all Users to Stefan Crawford's authentic leadership team
+    // 2. Update all Users to Alex Morgan's authentic leadership team
     const userUpdates = [
-      { email: 'plant.manager@maintenx.com', first: 'Stefan', last: 'Crawford', dept: 'Plant Operations' },
-      { email: 'alexander.vance@maintenx.com', first: 'Stefan', last: 'Crawford', dept: 'Plant Operations' },
-      { email: 'admin@maintenx.com', first: 'Michael', last: 'Levin', dept: 'Administration' },
-      { email: 'planner@maintenx.com', first: 'Stefan', last: 'Crawford', dept: 'Production Planning' },
-      { email: 'warehouse@maintenx.com', first: 'Ashley', last: 'Kulcar', dept: 'Purchasing & Materials' },
-      { email: 'maintenance@maintenx.com', first: 'David', last: 'Markov', dept: 'Maintenance & Engineering' },
-      { email: 'supervisor@maintenx.com', first: 'Ronald', last: 'Robinson', dept: 'Processing Operations' },
-      { email: 'linelead@maintenx.com', first: 'Douglas', last: 'Andrew', dept: 'Smokehouse Operations' },
-      { email: 'operator@maintenx.com', first: 'Josiah', last: 'Leyland', dept: 'Packaging & Slicing' },
-      { email: 'qa@maintenx.com', first: 'Stephanie', last: 'Kuzmych', dept: 'Quality Assurance & HACCP' },
-      { email: 'quality@maintenx.com', first: 'Stephanie', last: 'Kuzmych', dept: 'Quality Assurance & HACCP' },
-      { email: 'ci@maintenx.com', first: 'Stefan', last: 'Crawford', dept: 'Continuous Improvement' },
-      { email: 'executive@maintenx.com', first: 'Pete', last: 'Vanslyke', dept: 'Executive Management' },
-      { email: 'master@maintenx.com', first: 'Stefan', last: 'Crawford', dept: 'System Administration' },
+      { email: 'plant.manager@maintenx.com', first: 'Alex', last: 'Morgan', dept: 'Plant Operations' },
+      { email: 'alexander.vance@maintenx.com', first: 'Alex', last: 'Morgan', dept: 'Plant Operations' },
+      { email: 'admin@maintenx.com', first: 'Jordan', last: 'Taylor', dept: 'Administration' },
+      { email: 'planner@maintenx.com', first: 'Alex', last: 'Morgan', dept: 'Production Planning' },
+      { email: 'warehouse@maintenx.com', first: 'Carlos', last: 'Mendez', dept: 'Purchasing & Materials' },
+      { email: 'maintenance@maintenx.com', first: 'Marcus', last: 'Vance', dept: 'Maintenance & Engineering' },
+      { email: 'supervisor@maintenx.com', first: 'Sarah', last: 'Jenkins', dept: 'Processing Operations' },
+      { email: 'linelead@maintenx.com', first: 'Liam', last: 'Carter', dept: 'Smokehouse Operations' },
+      { email: 'operator@maintenx.com', first: 'Noah', last: 'Bennett', dept: 'Packaging & Slicing' },
+      { email: 'qa@maintenx.com', first: 'Dr. Rachel', last: 'Thorne', dept: 'Quality Assurance & HACCP' },
+      { email: 'quality@maintenx.com', first: 'Dr. Rachel', last: 'Thorne', dept: 'Quality Assurance & HACCP' },
+      { email: 'ci@maintenx.com', first: 'Alex', last: 'Morgan', dept: 'Continuous Improvement' },
+      { email: 'executive@maintenx.com', first: 'Victoria', last: 'Sterling', dept: 'Executive Management' },
+      { email: 'master@maintenx.com', first: 'Alex', last: 'Morgan', dept: 'System Administration' },
     ];
 
     for (const u of userUpdates) {
@@ -38,38 +38,38 @@ async function seedCompleteMeatCompany() {
         WHERE email = $5
       `, [u.first, u.last, u.dept, tenantId, u.email]);
     }
-    console.log('✅ Updated users table to Stefan Crawford, Stephanie Kuzmych, Pete Vanslyke, Michael Levin, etc.');
+    console.log('✅ Updated users table to Alex Morgan, Dr. Rachel Thorne, Victoria Sterling, Jordan Taylor, etc.');
 
-    // 3. Populate Staff Table with the real roster from client RC-19 Training Schedule
+    // 3. Populate Staff Table with demo operational roster
     await client.query('DELETE FROM staff WHERE tenant_id = $1;', [tenantId]);
 
     const staffRoster = [
-      { code: 'EMP-1050', name: 'Stefan Crawford', designation: 'Plant Manager', shift: 'SHIFT_A', dept: 'Management', skills: ['HACCP Lead', 'SQF Practitioner', 'CI Master'] },
-      { code: 'EMP-0001', name: 'Pete Vanslyke', designation: 'President', shift: 'SHIFT_A', dept: 'Executive', skills: ['Corporate Governance', 'HACCP Executive'] },
-      { code: 'EMP-0002', name: 'Michael Levin', designation: 'Vice President', shift: 'SHIFT_A', dept: 'Executive', skills: ['Operations Executive', 'Cold Chain Compliance'] },
-      { code: 'EMP-80056', name: 'Ashley Kulcar', designation: 'Purchasing & Materials Manager', shift: 'SHIFT_A', dept: 'Warehouse & Purchasing', skills: ['ERP Purchasing', 'Supplier Approval RC-25', 'Cold Storage FIFO'] },
-      { code: 'EMP-2094', name: 'Dempsey Rhonda', designation: 'Shipping Coordinator / Accounts', shift: 'SHIFT_A', dept: 'Logistics', skills: ['Reefer Verification RC-9', 'Bill of Lading', 'Pre-Shipment RC-103'] },
-      { code: 'EMP-1052', name: 'Stephanie Kuzmych', designation: 'QA Manager', shift: 'SHIFT_A', dept: 'Quality Assurance', skills: ['HACCP Coordinator', 'Microbiological Testing RC-24', 'Deviation Root Cause RC-29'] },
-      { code: 'EMP-1053', name: 'David Markov', designation: 'Maintenance Lead & Refrigeration Engineer', shift: 'SHIFT_A', dept: 'Maintenance', skills: ['Smokehouse Burner Service RC-12', 'Ammonia Chiller PM', 'Grinder Blade Tolerance'] },
-      { code: 'EMP-1054', name: 'Kyle Derosie', designation: 'Maintenance Technician', shift: 'SHIFT_B', dept: 'Maintenance', skills: ['Multivac Thermoformer PM', 'Conveyor Alignment', 'Pneumatic Calibration'] },
-      { code: 'EMP-1055', name: 'Nikita Sharma', designation: 'QA Technician', shift: 'SHIFT_A', dept: 'Quality Assurance', skills: ['Thermal Lethality CCP-1 Check', 'Water Activity Aw RC-86', 'pH Calibration RC-17'] },
-      { code: 'EMP-1056', name: 'Saurabh Patel', designation: 'QA Technician', shift: 'SHIFT_B', dept: 'Quality Assurance', skills: ['Fortress Metal Detector 1.5mm Fe RC-40B', 'Sanitation ATP Swabs', 'Retain Samples RC-60'] },
-      { code: 'EMP-3014', name: 'Douglas Andrew', designation: 'Smokehouse Lead Hand & Machine Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Enviro-Pak Smokehouse Cycle', 'Smoke Sawdust Feed', 'Thermal Core Probes'] },
-      { code: 'EMP-2096', name: 'Griffith Donnetta', designation: 'Production Lead Hand', shift: 'SHIFT_A', dept: 'Processing', skills: ['Weiler Meat Grinder Setup', 'Batch Mixing Formula #82B', 'Ruhle Multi-Needle Injector'] },
-      { code: 'EMP-30035', name: 'Beth Simpson', designation: 'Packaging Lead Hand', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Multivac R535 Recipe Setup', 'Weber Slicer 604 Calibration', 'Packaging Weight Control RC-106'] },
-      { code: 'EMP-1051', name: 'Ronald Robinson', designation: 'Production Lead Hand', shift: 'SHIFT_B', dept: 'Processing', skills: ['Raw Meat Prep & Curing', 'Vacuum Tumbling 1500L', 'Sanitation Pre-Op RC-3'] },
-      { code: 'EMP-1043', name: 'Josiah Leyland', designation: 'Packaging Operator', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Multivac Rollstock Loading', 'Gas Flush Seal Inspection RC-92', 'Date Code Print Inspection'] },
-      { code: 'EMP-1074', name: 'Kifuko Kaluuba Mary', designation: 'Packaging Operator', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Catch Weight Verification RC-102', 'Case Packing & Labeling', 'Allergen Separation'] },
-      { code: 'EMP-3060', name: 'Smith Jacqueline', designation: 'Packaging Operator', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Metal Detector Wand Verification', 'Pouch Sealing', 'Palletizing & Stretch Wrap'] },
-      { code: 'EMP-3113', name: 'Wellington Matthew', designation: 'Packaging Operator', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Thermoformer Film Alignment', 'Reefer Staging', 'Sanitation Washdown RC-22'] },
-      { code: 'EMP-1089', name: 'Dixon Rodrick', designation: 'Smokehouse Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Smokehouse Truck Loading', 'Racks Sanitation RC-23', 'Cooking Chart Thermograph'] },
-      { code: 'EMP-30175', name: 'Bowman John', designation: 'Meat Trimming & Injection Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Pork Belly Trimming', 'Brine Salt Concentration RC-66', 'Injector Needle Sanitizing'] },
-      { code: 'EMP-3082', name: 'Robinson Romeo', designation: 'Grinding & Mixing Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Beef Jerky Slicing RC-94', 'Spice Blending', 'Sifter Screen Inspection RC-68'] },
-      { code: 'EMP-1019', name: 'Duffus Lewin', designation: 'Smokehouse Operator', shift: 'SHIFT_B', dept: 'Processing', skills: ['Smokehouse Micro-Cook Controls', 'Cooling Room Air Flow', 'CCP Verification'] },
-      { code: 'EMP-70128', name: 'Desalvo Dennis', designation: 'Packaging Operator', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Vacuum Chamber Waterbath Leak Check RC-92', 'Box Taping', 'Lot Stamping'] },
-      { code: 'EMP-90111', name: 'Beckett Michael', designation: 'Tumbling & Curing Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Vacuum Tumbler 1500L', 'Bacon Formula #82B', 'Ham Injection Formula #82A'] },
-      { code: 'EMP-1002', name: 'Tyrecee Garraway', designation: 'Packaging Temp Employee', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Carton Packing', 'GMP Compliance RC-1A'] },
-      { code: 'EMP-2050', name: 'Nelson Dean', designation: 'Packaging Temp Employee', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Shipper Taping', 'Pallet Jack Operation'] }
+      { code: 'EMP-1050', name: 'Alex Morgan', designation: 'Plant Manager', shift: 'SHIFT_A', dept: 'Management', skills: ['HACCP Lead', 'SQF Practitioner', 'CI Master'] },
+      { code: 'EMP-0001', name: 'Victoria Sterling', designation: 'President', shift: 'SHIFT_A', dept: 'Executive', skills: ['Corporate Governance', 'HACCP Executive'] },
+      { code: 'EMP-0002', name: 'Jordan Taylor', designation: 'Vice President', shift: 'SHIFT_A', dept: 'Executive', skills: ['Operations Executive', 'Cold Chain Compliance'] },
+      { code: 'EMP-80056', name: 'Carlos Mendez', designation: 'Purchasing & Materials Manager', shift: 'SHIFT_A', dept: 'Warehouse & Purchasing', skills: ['ERP Purchasing', 'Supplier Approval RC-25', 'Cold Storage FIFO'] },
+      { code: 'EMP-2094', name: 'Claire Hudson', designation: 'Shipping Coordinator / Accounts', shift: 'SHIFT_A', dept: 'Logistics', skills: ['Reefer Verification RC-9', 'Bill of Lading', 'Pre-Shipment RC-103'] },
+      { code: 'EMP-1052', name: 'Dr. Rachel Thorne', designation: 'QA Manager', shift: 'SHIFT_A', dept: 'Quality Assurance', skills: ['HACCP Coordinator', 'Microbiological Testing RC-24', 'Deviation Root Cause RC-29'] },
+      { code: 'EMP-1053', name: 'Marcus Vance', designation: 'Maintenance Lead & Refrigeration Engineer', shift: 'SHIFT_A', dept: 'Maintenance', skills: ['Smokehouse Burner Service RC-12', 'Ammonia Chiller PM', 'Grinder Blade Tolerance'] },
+      { code: 'EMP-1054', name: 'Evan Brooks', designation: 'Maintenance Technician', shift: 'SHIFT_B', dept: 'Maintenance', skills: ['Multivac Thermoformer PM', 'Conveyor Alignment', 'Pneumatic Calibration'] },
+      { code: 'EMP-1055', name: 'Priya Nair', designation: 'QA Technician', shift: 'SHIFT_A', dept: 'Quality Assurance', skills: ['Thermal Lethality CCP-1 Check', 'Water Activity Aw RC-86', 'pH Calibration RC-17'] },
+      { code: 'EMP-1056', name: 'Rohan Mehta', designation: 'QA Technician', shift: 'SHIFT_B', dept: 'Quality Assurance', skills: ['Fortress Metal Detector 1.5mm Fe RC-40B', 'Sanitation ATP Swabs', 'Retain Samples RC-60'] },
+      { code: 'EMP-3014', name: 'Liam Carter', designation: 'Smokehouse Lead Hand & Machine Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['ThermalBake Smokehouse Cycle', 'Smoke Sawdust Feed', 'Thermal Core Probes'] },
+      { code: 'EMP-2096', name: 'Denise Grant', designation: 'Production Lead Hand', shift: 'SHIFT_A', dept: 'Processing', skills: ['Weiler Meat Grinder Setup', 'Batch Mixing Formula #82B', 'Ruhle Multi-Needle Injector'] },
+      { code: 'EMP-30035', name: 'Maya Patel', designation: 'Packaging Lead Hand', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Multivac R535 Recipe Setup', 'Weber Slicer 604 Calibration', 'Packaging Weight Control RC-106'] },
+      { code: 'EMP-1051', name: 'Sarah Jenkins', designation: 'Production Lead Hand', shift: 'SHIFT_B', dept: 'Processing', skills: ['Raw Meat Prep & Curing', 'Vacuum Tumbling 1500L', 'Sanitation Pre-Op RC-3'] },
+      { code: 'EMP-1043', name: 'Noah Bennett', designation: 'Packaging Operator', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Multivac Rollstock Loading', 'Gas Flush Seal Inspection RC-92', 'Date Code Print Inspection'] },
+      { code: 'EMP-1074', name: 'Hannah Okafor', designation: 'Packaging Operator', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Catch Weight Verification RC-102', 'Case Packing & Labeling', 'Allergen Separation'] },
+      { code: 'EMP-3060', name: 'Brenda Morales', designation: 'Packaging Operator', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Metal Detector Wand Verification', 'Pouch Sealing', 'Palletizing & Stretch Wrap'] },
+      { code: 'EMP-3113', name: 'Owen Mitchell', designation: 'Packaging Operator', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Thermoformer Film Alignment', 'Reefer Staging', 'Sanitation Washdown RC-22'] },
+      { code: 'EMP-1089', name: 'Trevor Haynes', designation: 'Smokehouse Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Smokehouse Truck Loading', 'Racks Sanitation RC-23', 'Cooking Chart Thermograph'] },
+      { code: 'EMP-30175', name: 'Nathaniel Cole', designation: 'Meat Trimming & Injection Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Pork Belly Trimming', 'Brine Salt Concentration RC-66', 'Injector Needle Sanitizing'] },
+      { code: 'EMP-3082', name: 'Gabriel Ortiz', designation: 'Grinding & Mixing Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Beef Jerky Slicing RC-94', 'Spice Blending', 'Sifter Screen Inspection RC-68'] },
+      { code: 'EMP-1019', name: 'Desmond Blake', designation: 'Smokehouse Operator', shift: 'SHIFT_B', dept: 'Processing', skills: ['Smokehouse Micro-Cook Controls', 'Cooling Room Air Flow', 'CCP Verification'] },
+      { code: 'EMP-70128', name: 'Victor Romero', designation: 'Packaging Operator', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Vacuum Chamber Waterbath Leak Check RC-92', 'Box Taping', 'Lot Stamping'] },
+      { code: 'EMP-90111', name: 'Gavin Mercer', designation: 'Tumbling & Curing Operator', shift: 'SHIFT_A', dept: 'Processing', skills: ['Vacuum Tumbler 1500L', 'Bacon Formula #82B', 'Ham Injection Formula #82A'] },
+      { code: 'EMP-1002', name: 'Caleb Porter', designation: 'Packaging Temp Employee', shift: 'SHIFT_A', dept: 'Packaging', skills: ['Carton Packing', 'GMP Compliance RC-1A'] },
+      { code: 'EMP-2050', name: 'Derek Shaw', designation: 'Packaging Temp Employee', shift: 'SHIFT_B', dept: 'Packaging', skills: ['Shipper Taping', 'Pallet Jack Operation'] }
     ];
 
     for (const s of staffRoster) {
@@ -229,7 +229,7 @@ async function seedCompleteMeatCompany() {
         reason: 'Expired spices (Dextrose Monohydrate, 25kg X 4) quarantined per RC-28',
         severity: 'HIGH',
         status: 'ACTIVE_HOLD',
-        heldBy: 'Stephanie Kuzmych (QA Manager)',
+        heldBy: 'Dr. Rachel Thorne (QA Manager)',
         notes: 'Quarantined in QA holding rack #3 pending supplier return per RC-34.'
       },
       {
@@ -239,7 +239,7 @@ async function seedCompleteMeatCompany() {
         reason: 'GCM Teriyaki Beef Jerky 68g - Metal detector test wand reject audit (22 cases)',
         severity: 'CRITICAL',
         status: 'RELEASED',
-        heldBy: 'Stephanie Kuzmych (QA Manager)',
+        heldBy: 'Dr. Rachel Thorne (QA Manager)',
         notes: '100% re-scanned through Fortress Metal Detector with zero non-conformance. Disposition approved.'
       },
       {
@@ -249,8 +249,8 @@ async function seedCompleteMeatCompany() {
         reason: 'Traditional Smoked Ham Formula #82A - Cooling curve CCP review (11 racks)',
         severity: 'HIGH',
         status: 'RELEASED',
-        heldBy: 'Stephanie Kuzmych (QA Manager)',
-        notes: 'Chilling lethality log reviewed by Stefan Crawford. Temperature declined from 54°C to 4°C within mandatory 5-hour limit. Released.'
+        heldBy: 'Dr. Rachel Thorne (QA Manager)',
+        notes: 'Chilling lethality log reviewed by Alex Morgan. Temperature declined from 54°C to 4°C within mandatory 5-hour limit. Released.'
       }
     ];
 
@@ -288,7 +288,7 @@ async function seedCompleteMeatCompany() {
         category: 'EQUIPMENT_CALIBRATION',
         severity: 'MINOR',
         status: 'CLOSED',
-        reportedBy: 'Stephanie Kuzmych (QA Manager)'
+        reportedBy: 'Dr. Rachel Thorne (QA Manager)'
       },
       {
         devNum: 'DEV-2026-02',
@@ -297,7 +297,7 @@ async function seedCompleteMeatCompany() {
         category: 'FOOD_SAFETY_CCP',
         severity: 'MAJOR',
         status: 'CAPA_INITIATED',
-        reportedBy: 'Douglas Andrew (Lead Hand)'
+        reportedBy: 'Liam Carter (Lead Hand)'
       }
     ];
 
@@ -331,14 +331,14 @@ async function seedCompleteMeatCompany() {
         id: 'RCA-2026-01',
         title: 'Smokehouse #3 Draft Damper Sticking During Thermal Lethality Cycle',
         assetId: 'EQ-SMK-03',
-        assetName: 'Smokehouse 3 (Enviro-Pak Heavy Thermal)',
+        assetName: 'Smokehouse 3 (ThermalBake Heavy Thermal)',
         lineId: 'LINE-SMK-01',
         lineName: 'Thermal Smokehouse Line',
         severity: 'High',
         status: 'Root Cause Validated',
         currentPhase: 'Occurrence Cause',
         problemStatement: 'On batch PO-MEAT-2026-01, smokehouse #3 draft damper failed to open to 100% position during final 15-minute high heat drying step, prolonging cook cycle by 24 minutes.',
-        leadInvestigator: 'Stefan Crawford (Plant Manager)',
+        leadInvestigator: 'Alex Morgan (Plant Manager)',
         stage: 'PROCESSING',
         eventDate: '2026-09-18',
         whyTree: [
@@ -365,7 +365,7 @@ async function seedCompleteMeatCompany() {
         status: 'In Progress',
         currentPhase: 'Evidence',
         problemStatement: 'During hourly quality verification on Mild Pepperoni packaging, test wand detection reject arm actuated with 180ms delay due to low air line pressure.',
-        leadInvestigator: 'Stephanie Kuzmych (QA Manager)',
+        leadInvestigator: 'Dr. Rachel Thorne (QA Manager)',
         stage: 'PACKAGING',
         eventDate: '2026-09-19',
         whyTree: [
@@ -419,7 +419,7 @@ async function seedCompleteMeatCompany() {
         rcaId: 'RCA-2026-01',
         description: 'Install High-Temperature PTFE Sealed Cylinder on Smokehouse #3 Damper',
         actionType: 'Preventive',
-        owner: 'David Markov (Maintenance Lead)',
+        owner: 'Marcus Vance (Maintenance Lead)',
         dueDate: '2026-10-05',
         priority: 'High',
         stage: 'PROCESSING',
@@ -430,7 +430,7 @@ async function seedCompleteMeatCompany() {
         rcaId: 'RCA-2026-02',
         description: 'Install Dedicated 10L Air Accumulator & Dual Pressure Transducer on Metal Detector',
         actionType: 'Corrective',
-        owner: 'Stephanie Kuzmych (QA Manager)',
+        owner: 'Dr. Rachel Thorne (QA Manager)',
         dueDate: '2026-09-30',
         priority: 'Critical',
         stage: 'PACKAGING',
@@ -463,12 +463,12 @@ async function seedCompleteMeatCompany() {
     await client.query('DELETE FROM purchasing_vendors WHERE tenant_id = $1;', [tenantId]);
 
     const vendors = [
-      { code: 'VND-001', name: 'Winpak Packaging & Specialty Films Ltd', rating: '4.95', contact: 'orders@winpak.com', leadDays: 5 },
-      { code: 'VND-002', name: 'Ontario Pork Producers Marketing Board', rating: '4.98', contact: 'supply@ontariopork.on.ca', leadDays: 2 },
-      { code: 'VND-003', name: 'Canada Beef Processing Co', rating: '4.85', contact: 'commercial@canadabeef.ca', leadDays: 3 },
-      { code: 'VND-004', name: 'Multivac Canada Inc', rating: '4.90', contact: 'service@multivac.ca', leadDays: 7 },
-      { code: 'VND-005', name: 'Viscofan Canada Inc', rating: '4.75', contact: 'sales@viscofan.com', leadDays: 4 },
-      { code: 'VND-006', name: 'Enviro-Pak Smokehouse Food Systems', rating: '4.88', contact: 'parts@enviro-pak.com', leadDays: 6 }
+      { code: 'VND-001', name: 'Apex Packaging & Specialty Films Ltd', rating: '4.95', contact: 'orders@apexpackaging.example', leadDays: 5 },
+      { code: 'VND-002', name: 'Heartland Pork Supply Board', rating: '4.98', contact: 'supply@heartlandpork.example', leadDays: 2 },
+      { code: 'VND-003', name: 'Northern Plains Beef Processing Co.', rating: '4.85', contact: 'commercial@northernplainsbeef.example', leadDays: 3 },
+      { code: 'VND-004', name: 'ThermoSeal Packaging Systems Inc.', rating: '4.90', contact: 'service@thermoseal.example', leadDays: 7 },
+      { code: 'VND-005', name: 'Sierra Casings Corp.', rating: '4.75', contact: 'sales@sierracasings.example', leadDays: 4 },
+      { code: 'VND-006', name: 'ThermalBake Smokehouse Systems', rating: '4.88', contact: 'parts@thermalbake.example', leadDays: 6 }
     ];
 
     for (const v of vendors) {
@@ -480,7 +480,7 @@ async function seedCompleteMeatCompany() {
     console.log(`✅ Seeded ${vendors.length} authentic vendors from RC-25`);
 
     await client.query('COMMIT');
-    console.log('🎉 ALL DATABASE DATA FOR MEAT COMPANY 1 SUCCESSFULLY SEEDED!');
+    console.log('🎉 ALL DATABASE DATA FOR DEMO MANUFACTURING CORP. SUCCESSFULLY SEEDED!');
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('❌ Database migration error:', err);

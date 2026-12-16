@@ -25,7 +25,7 @@ exports.toggleCompanyModuleSchema = zod_1.z.object({
     isEnabled: zod_1.z.boolean().optional(),
 });
 exports.createPlanSchema = zod_1.z.object({
-    id: zod_1.z.string({ required_error: "Plan ID is required" }).min(2, "Plan ID must be at least 2 characters"),
+    id: zod_1.z.string().min(2, "Plan ID must be at least 2 characters").optional(),
     name: zod_1.z.string({ required_error: "Plan name is required" }).min(2, "Plan name must be at least 2 characters"),
     subtitle: zod_1.z.string().optional(),
     priceMonthly: zod_1.z.coerce.number().min(0, "Monthly price must be 0 or positive"),
@@ -65,11 +65,19 @@ exports.updateTicketStatusSchema = zod_1.z.object({
 exports.updateUserStatusSchema = zod_1.z.object({
     status: zod_1.z.string({ required_error: "Status is required" }).min(2, "Status cannot be empty"),
 });
-exports.createSupportTicketSchema = zod_1.z.object({
+exports.createSupportTicketSchema = zod_1.z
+    .object({
     subject: zod_1.z.string({ required_error: "Ticket subject is required" }).min(3, "Subject must be at least 3 characters"),
-    message: zod_1.z.string({ required_error: "Ticket message is required" }).min(5, "Message must be at least 5 characters"),
-    priority: zod_1.z.string().default("MEDIUM").optional(),
+    message: zod_1.z.string().optional(),
+    description: zod_1.z.string().optional(),
+    priority: zod_1.z.string().default("Medium").optional(),
     category: zod_1.z.string().default("General").optional(),
+    companyName: zod_1.z.string().optional(),
+    tenantId: zod_1.z.string().optional(),
     companyId: zod_1.z.string().uuid().optional(),
     metadata: zod_1.z.record(zod_1.z.any()).optional(),
+})
+    .refine((data) => ((data.message || data.description || "").trim().length >= 5), {
+    message: "Ticket message must be at least 5 characters",
+    path: ["message"],
 });

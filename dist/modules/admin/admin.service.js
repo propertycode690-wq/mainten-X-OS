@@ -50,7 +50,7 @@ let inMemoryInvitations = [
         email: "clara.oswald@flowstate.io",
         role: "Quality Analyst",
         department: "Quality",
-        invitedBy: "Ronald Robinson",
+        invitedBy: "Sarah Jenkins",
         sentDate: "2026-08-30",
         status: "Pending",
     },
@@ -60,7 +60,7 @@ let inMemoryInvitations = [
         email: "james.holden@flowstate.io",
         role: "Controls Engineer",
         department: "Maintenance",
-        invitedBy: "Ronald Robinson",
+        invitedBy: "Sarah Jenkins",
         sentDate: "2026-08-31",
         status: "Pending",
     },
@@ -822,7 +822,7 @@ class AdminService {
             email,
             role: input.role || "Quality Analyst",
             department: input.department || "Quality",
-            invitedBy: input.invitedBy || "Ronald Robinson",
+            invitedBy: input.invitedBy || "Sarah Jenkins",
             sentDate,
             status: "Pending",
         };
@@ -836,7 +836,7 @@ class AdminService {
                 email,
                 role: input.role || "Quality Analyst",
                 department: input.department || "Quality",
-                invitedBy: input.invitedBy || "Ronald Robinson",
+                invitedBy: input.invitedBy || "Sarah Jenkins",
                 sentDate,
                 status: "Pending",
             })
@@ -919,7 +919,7 @@ class AdminService {
                     email: cleanId.includes("@") ? cleanId : `${cleanId.toLowerCase()}@example.com`,
                     role: "Quality Analyst",
                     department: "Quality",
-                    invitedBy: "Ronald Robinson",
+                    invitedBy: "Sarah Jenkins",
                     sentDate: todayDate,
                     status: "Pending",
                 })
@@ -1468,34 +1468,10 @@ class AdminService {
         ];
         const PERMISSION_ACTIONS = ["view", "create", "edit", "delete", "approve"];
         try {
-            // 1. Ensure Tenant & Plant exist
-            let [demoTenant] = await database_js_1.db.select().from(index_js_1.tenants).limit(1);
-            if (!demoTenant) {
-                [demoTenant] = await database_js_1.db
-                    .insert(index_js_1.tenants)
-                    .values({
-                    name: "BeverageCorp Manufacturing Global Ltd",
-                    slug: "beverage-corp",
-                    plan: "ENTERPRISE",
-                    status: "ACTIVE",
-                })
-                    .returning();
-            }
-            let [demoPlant] = await database_js_1.db.select().from(index_js_1.plants).where((0, drizzle_orm_1.eq)(index_js_1.plants.tenantId, demoTenant.id)).limit(1);
-            if (!demoPlant) {
-                [demoPlant] = await database_js_1.db
-                    .insert(index_js_1.plants)
-                    .values({
-                    tenantId: demoTenant.id,
-                    code: "PLT-MEAT-01",
-                    name: "Plant 1 - Meat Processing & Smokehouse Facility",
-                    city: "Oshawa",
-                    state: "Ontario",
-                    country: "Canada",
-                    timezone: "America/Toronto",
-                })
-                    .returning();
-            }
+            // 1. Ensure Tenant lookup (no auto-seeding of dummy plants or beverage tenant)
+            const [demoTenant] = await database_js_1.db.select().from(index_js_1.tenants).limit(1);
+            if (!demoTenant)
+                return;
             // 2. Roles are managed by user and explicit migrations, no auto-reseed here.
             // 3. (REMOVED) Do NOT re-insert deleted users. Deleted users must stay deleted permanently.
             // 4. Ensure all 55 Permissions exist
@@ -2333,7 +2309,7 @@ class AdminService {
             const userList = await database_js_1.db.select().from(index_js_1.users);
             logs = dbLogs.map((item, idx) => {
                 const u = userList.find((usr) => usr.id === item.userId);
-                const userName = u ? `${u.firstName} ${u.lastName}` : "Ronald Robinson";
+                const userName = u ? `${u.firstName} ${u.lastName}` : "Sarah Jenkins";
                 return {
                     auditId: `AUD-${item.id.substring(0, 4).toUpperCase() || (3600 + idx)}`,
                     id: item.id,
@@ -2430,6 +2406,7 @@ class AdminService {
         OR ${index_js_1.auditLogs.entityId} = ${id}
         OR lower(replace(${index_js_1.auditLogs.id}::text, '-', '')) LIKE ${cleanId + "%"}
         OR lower(substring(${index_js_1.auditLogs.id}::text from 1 for 4)) = ${cleanId}
+        OR lower(right(${index_js_1.auditLogs.id}::text, 4)) = ${cleanId}
       `);
         }
         catch (e) {
@@ -2787,7 +2764,7 @@ class AdminService {
             tier: data.tier || "ENTERPRISE TIER ACTIVE",
             edgeHealth: data.edgeHealth || "99.99% HEALTH",
             status: data.status || "PUBLISHED",
-            generatedBy: data.generatedBy || "Ronald Robinson",
+            generatedBy: data.generatedBy || "Sarah Jenkins",
             metrics: data.metrics || {},
         };
         await database_js_1.db.insert(index_js_1.systemGovernanceReports).values(newReport)
@@ -2843,7 +2820,7 @@ class AdminService {
                 tier: reports.tenantTier,
                 edgeHealth: reports.edgeTelemetryHealth,
                 status: "AUDITED",
-                generatedBy: "Ronald Robinson",
+                generatedBy: "Sarah Jenkins",
                 metrics: reports,
             }).onConflictDoNothing();
             if (activeTenantId) {
@@ -3151,6 +3128,7 @@ class AdminService {
         }
         catch (err) {
             console.warn("DB createBarcodeFormat error:", err.message);
+            throw new Error(`Database error saving barcode format: ${err.message}`);
         }
         return {
             id: rawId,

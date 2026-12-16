@@ -5,7 +5,7 @@ const index_js_1 = require("../db/index.js");
 const index_js_2 = require("../db/schema/index.js");
 const drizzle_orm_1 = require("drizzle-orm");
 async function seedMeatCompanyClientData() {
-    console.log("🍖 [SEED] Seeding The Great Canadian Meat Company Master Data into PostgreSQL...");
+    console.log("🍖 [SEED] Seeding Apex Foods Manufacturing Inc. Master Data into PostgreSQL...");
     // 1. Get or Ensure Tenant, Plant, User
     const [tenant] = await index_js_1.db.select().from(index_js_2.tenants).limit(1);
     if (!tenant)
@@ -37,11 +37,11 @@ async function seedMeatCompanyClientData() {
         { code: "SKU-JRK-101", name: "Original Canadian Beef Jerky (Aw < 0.85)", category: "FINISHED_GOODS", uom: "Packs", cost: "3.50", shelfLife: 365 },
         { code: "SKU-PEP-201", name: "Smoked Pepperoni Snack Sticks (pH < 5.3)", category: "FINISHED_GOODS", uom: "Packs", cost: "2.10", shelfLife: 180 },
         { code: "RM-PORK-BELLY", name: "Fresh Grade A Pork Bellies (≤ 4°C)", category: "RAW_MATERIAL", uom: "Kg", cost: "3.20", shelfLife: 14 },
-        { code: "RM-CURE-82B", name: "Complete Bacon Cure MALBCUR-002 Seasoning", category: "RAW_MATERIAL", uom: "Kg", cost: "12.50", shelfLife: 365 },
+        { code: "RM-CURE-82B", name: "Complete Bacon Cure Formula #002 Seasoning", category: "RAW_MATERIAL", uom: "Kg", cost: "12.50", shelfLife: 365 },
         { code: "RM-SURE-CURE", name: "Complete Bacon Cure Sure Cure (Prague Powder)", category: "RAW_MATERIAL", uom: "Kg", cost: "8.00", shelfLife: 365 },
         { code: "RM-BROWN-SUG", name: "Pure Dark Brown Cane Sugar", category: "RAW_MATERIAL", uom: "Kg", cost: "1.40", shelfLife: 730 },
-        { code: "RM-HAM-MALBF", name: "Malabar Black Forest Ham Pump MALBF-001", category: "RAW_MATERIAL", uom: "Kg", cost: "14.20", shelfLife: 365 },
-        { code: "RM-MAPLE-FLV", name: "Malabar Natural Maple Flavouring Blend", category: "RAW_MATERIAL", uom: "Kg", cost: "28.00", shelfLife: 365 },
+        { code: "RM-HAM-MALBF", name: "Heritage Black Forest Ham Pump Seasoning", category: "RAW_MATERIAL", uom: "Kg", cost: "14.20", shelfLife: 365 },
+        { code: "RM-MAPLE-FLV", name: "Heritage Natural Maple Flavouring Blend", category: "RAW_MATERIAL", uom: "Kg", cost: "28.00", shelfLife: 365 },
         { code: "PKG-VAC-POUCH", name: "Variovac Heavy Barrier Vacuum Thermoform Film", category: "PACKAGING", uom: "Rolls", cost: "85.00", shelfLife: 1000 },
     ];
     const skuMap = new Map();
@@ -92,7 +92,7 @@ async function seedMeatCompanyClientData() {
             lineId: line.id,
             operatorId: userId,
             verifiedBy: userId,
-            operator: "Douglas Andrew (Line Lead)",
+            operator: "Liam Carter (Line Lead)",
             ccpCode: "CCP-1",
             ccpName: "CCP 1 — Smokehouse Core Thermal Lethality",
             targetValue: "71.000",
@@ -111,7 +111,7 @@ async function seedMeatCompanyClientData() {
             lineId: line.id,
             operatorId: userId,
             verifiedBy: userId,
-            operator: "Douglas Andrew (Line Lead)",
+            operator: "Liam Carter (Line Lead)",
             ccpCode: "CCP-2",
             ccpName: "CCP 2 — Raw Meat Defrosting Cold Chain",
             targetValue: "4.000",
@@ -130,7 +130,7 @@ async function seedMeatCompanyClientData() {
             lineId: line.id,
             operatorId: userId,
             verifiedBy: userId,
-            operator: "Douglas Andrew (Line Lead)",
+            operator: "Liam Carter (Line Lead)",
             ccpCode: "CCP-3",
             ccpName: "CCP 3 — Dehydration Room Water Activity (Aw)",
             targetValue: "0.780",
@@ -149,7 +149,7 @@ async function seedMeatCompanyClientData() {
             lineId: line.id,
             operatorId: userId,
             verifiedBy: userId,
-            operator: "Douglas Andrew (Line Lead)",
+            operator: "Liam Carter (Line Lead)",
             ccpCode: "CCP-4",
             ccpName: "CCP 4 — Inline Metal Detection & Reject Trap",
             targetValue: "0.000",
@@ -199,7 +199,7 @@ async function seedMeatCompanyClientData() {
         {
             bomId: baconBomId,
             componentSkuId: skuMap.get("RM-CURE-82B"),
-            componentName: "Complete Bacon Cure MALBCUR-002 Seasoning Blend",
+            componentName: "Complete Bacon Cure Formula #002 Seasoning Blend",
             skuCode: "RM-CURE-82B",
             quantity: "15.0000",
             uom: "Kg",
@@ -347,7 +347,7 @@ async function seedMeatCompanyClientData() {
             criticality: "Critical GMP",
             method: "Visual Line Inspection",
             passed: true,
-            inspectorName: "Douglas Andrew (Line Lead)",
+            inspectorName: "Liam Carter (Line Lead)",
             notes: "All previous lot materials and labels removed from line area.",
         },
         {
@@ -361,7 +361,7 @@ async function seedMeatCompanyClientData() {
             criticality: "Critical GMP",
             method: "Physical Blade & Needle Probe Check",
             passed: true,
-            inspectorName: "Douglas Andrew (Line Lead)",
+            inspectorName: "Liam Carter (Line Lead)",
             notes: "All 54 injector needles intact and unbent.",
         },
         {
@@ -375,7 +375,7 @@ async function seedMeatCompanyClientData() {
             criticality: "Critical GMP",
             method: "ATP Bioluminescence Surface Swab (RC-17A)",
             passed: true,
-            inspectorName: "Douglas Andrew (Line Lead)",
+            inspectorName: "Liam Carter (Line Lead)",
             notes: "ATP reading = 4 RLU. Sanitation passed.",
         },
         {
@@ -389,11 +389,11 @@ async function seedMeatCompanyClientData() {
             criticality: "Critical GMP",
             method: "Daily Functional Push-Button Verification",
             passed: true,
-            inspectorName: "Douglas Andrew (Line Lead)",
+            inspectorName: "Liam Carter (Line Lead)",
             notes: "E-stops and reject flap triggered instantly on test.",
         },
     ]);
-    console.log("✅ [SEED COMPLETED] The Great Canadian Meat Company real data successfully synchronized into PostgreSQL!");
+    console.log("✅ [SEED COMPLETED] Apex Foods Manufacturing Inc. real data successfully synchronized into PostgreSQL!");
 }
 // Execute directly if run via CLI
 if (process.argv[1]?.includes("seed-meat-company-client-data")) {

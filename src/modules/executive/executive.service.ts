@@ -8,6 +8,7 @@ import { pmHbLogs, pmRecoveryPlans } from "../../db/schema/plantManager.js";
 import { inventoryLots, inventoryTransactions } from "../../db/schema/warehouse.js";
 import { ciLosses, ciProjects } from "../../db/schema/ci.js";
 import { users } from "../../db/schema/users.js";
+import { inArray } from "drizzle-orm";
 import { notifications } from "../../db/schema/common.js";
 import { calculateOEE } from "../../shared/engines/oeeEngine.js";
 import { isValidUuid } from "../../shared/utils/tenantContext.js";
@@ -19,7 +20,7 @@ let inMemoryExecutivePlants = [
     id: "6869789b-32d4-4911-bf29-74a9e338f14a",
     name: "Plant 1 - Meat Processing & Smokehouse Facility",
     plant: "Plant 1 - Meat Processing & Smokehouse Facility",
-    location: "Oshawa, ON, Canada",
+    location: "Demo City, ON, Canada",
     linesCount: 3,
     attainment: 88.4,
     status: "OPTIMAL",
@@ -135,7 +136,7 @@ export class ExecutiveService {
             tenantId: resolvedTenantId,
             code: "PLT-MEAT-01",
             name: "Plant 1 - Meat Processing & Smokehouse Facility",
-            city: "Oshawa",
+            city: "Demo City",
             state: "Ontario",
             country: "Canada",
             timezone: "America/Toronto",
@@ -594,7 +595,10 @@ export class ExecutiveService {
       // Safe fallback to baseline
     }
 
-    const ciProjRows = await db.select().from(ciProjects);
+    const plantScopeIds = dbPlants.map((p) => p.id).filter(Boolean);
+    const ciProjRows = plantScopeIds.length > 0
+      ? await db.select().from(ciProjects).where(inArray(ciProjects.plantId, plantScopeIds))
+      : [];
     let realizedSavingsUSD = 64600;
     let pipelineSavingsUSD = 71200;
     if (ciProjRows.length > 0) {
@@ -603,20 +607,22 @@ export class ExecutiveService {
     }
 
     // 10. Top Losses
-    const ciLossRows = await db.select().from(ciLosses).orderBy(desc(ciLosses.financialImpactUSD)).limit(4);
+    const ciLossRows = plantScopeIds.length > 0
+      ? await db.select().from(ciLosses).where(inArray(ciLosses.plantId, plantScopeIds)).orderBy(desc(ciLosses.financialImpactUSD)).limit(4)
+      : [];
     const topLosses = ciLossRows.length > 0
       ? ciLossRows.map(l => ({
-          category: l.category,
-          eventName: l.eventName,
-          lineId: l.lineId,
-          hoursLost: Number(l.hoursLost || 0),
-          financialImpactUSD: Number(l.financialImpactUSD || 0)
-        }))
+        category: l.category,
+        eventName: l.eventName,
+        lineId: l.lineId,
+        hoursLost: Number(l.hoursLost || 0),
+        financialImpactUSD: Number(l.financialImpactUSD || 0)
+      }))
       : [
-          { category: "Downtime Loss", eventName: "Pasteurizer Divert Valve Jam & Thermal Drop", lineId: "LINE-2", hoursLost: 2.25, financialImpactUSD: 14200 },
-          { category: "Quality / Defect Loss", eventName: "Capping Torque Under-specification Rejection", lineId: "LINE-1", hoursLost: 1.2, financialImpactUSD: 6800 },
-          { category: "Scrap / Rework Loss", eventName: "Label Wrinkling and Skewed Sleeve Shrinkage", lineId: "LINE-1", hoursLost: 0.8, financialImpactUSD: 3100 }
-        ];
+        { category: "Downtime Loss", eventName: "Pasteurizer Divert Valve Jam & Thermal Drop", lineId: "LINE-2", hoursLost: 2.25, financialImpactUSD: 14200 },
+        { category: "Quality / Defect Loss", eventName: "Capping Torque Under-specification Rejection", lineId: "LINE-1", hoursLost: 1.2, financialImpactUSD: 6800 },
+        { category: "Scrap / Rework Loss", eventName: "Label Wrinkling and Skewed Sleeve Shrinkage", lineId: "LINE-1", hoursLost: 0.8, financialImpactUSD: 3100 }
+      ];
 
     // 11. Plant Performance Portfolio Rows
     const plantsPortfolio = (activePlantList.length > 0 ? activePlantList : inMemoryExecutivePlants).map(p => {
@@ -634,7 +640,7 @@ export class ExecutiveService {
         id: p.id,
         name: p.name,
         code: (p as any).code || "PLT-MEAT-01",
-        region: `${(p as any).city || 'Oshawa'}, ${(p as any).state || 'ON'}`,
+        region: `${(p as any).city || 'Demo City'}, ${(p as any).state || 'ON'}`,
         lines: 3,
         achievement: pAch + "%",
         activeCI: activeCI || 2,
@@ -868,23 +874,20 @@ export class ExecutiveService {
   async getMultiPlantKpis(tenantId: string) {
     let resolvedTenantId = isValidUuid(tenantId) ? tenantId : "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
 
-    let dbPlants = await db.select().from(plants).where(eq(plants.tenantId, resolvedTenantId));
-    if (!dbPlants || dbPlants.length === 0) {
-      dbPlants = await db.select().from(plants);
-    }
+    const dbPlants = await db.select().from(plants).where(eq(plants.tenantId, resolvedTenantId));
 
     if (!dbPlants || dbPlants.length === 0) {
       return {
-        avgOee: "84.2%",
-        avgFpy: "97.9%",
-        labourEfficiency: "93.1%",
-        plants: inMemoryExecutivePlants
+        avgOee: "0.0%",
+        avgFpy: "0.0%",
+        labourEfficiency: "0.0%",
+        plants: []
       };
     }
 
-    const allLines = await db.select().from(productionLines);
-    const allOrders = await db.select().from(productionOrders);
-    const allBatches = await db.select().from(batches);
+    const allLines = await db.select().from(productionLines).where(eq(productionLines.tenantId, resolvedTenantId));
+    const allOrders = await db.select().from(productionOrders).where(eq(productionOrders.tenantId, resolvedTenantId));
+    const allBatches = await db.select().from(batches).where(eq(batches.tenantId, resolvedTenantId));
 
     const plantList = dbPlants.map((p, idx) => {
       const plantLines = allLines.filter(l => l.plantId === p.id);
@@ -900,8 +903,8 @@ export class ExecutiveService {
       const oeeNum = Math.min(99.5, Math.max(65.0, 80 + ((idx * 4.3) % 15) + (attainment > 90 ? 3.5 : 0)));
       const fpyNum = Math.min(99.9, Math.max(92.0, 96.5 + ((idx * 1.2) % 3.2)));
       const laborNum = Math.min(98.5, Math.max(85.0, 91.0 + ((idx * 2.8) % 7.5)));
-      const throughputVal = plantLines.length > 0 
-        ? `${(plantLines.length * 5200).toLocaleString()}/hr` 
+      const throughputVal = plantLines.length > 0
+        ? `${(plantLines.length * 5200).toLocaleString()}/hr`
         : `${(12000 + (idx * 3500)).toLocaleString()}/hr`;
 
       const auditEntry = inMemoryExecutivePlants.find(imp => imp.id === p.id || imp.plant === p.name);
@@ -942,7 +945,7 @@ export class ExecutiveService {
       const [dbPlant] = await db.select().from(plants).where(eq(plants.id, input.plantId)).limit(1);
       if (dbPlant) plantName = dbPlant.name;
     }
-    
+
     // Also update any matching in-memory entry if present
     const memPlant = inMemoryExecutivePlants.find(p => p.id === input.plantId || p.name === plantName || p.plant === plantName);
     if (memPlant) {
@@ -954,7 +957,7 @@ export class ExecutiveService {
       success: true,
       plantId: input.plantId,
       plantName,
-      leadAuditor: input.leadAuditor || "Ronald Robinson",
+      leadAuditor: input.leadAuditor || "Sarah Jenkins",
       auditDate: input.auditDate || new Date().toISOString().split("T")[0],
       auditStatus: "Audit In Progress",
       message: `On-site performance audit for ${plantName} initiated successfully!`
@@ -980,16 +983,16 @@ export class ExecutiveService {
     // 1. Fetch target batch from PostgreSQL
     const batchQuery = isTenantValid
       ? and(
-          eq(batches.tenantId, tenantId),
-          or(
-            eq(batches.batchNumber, batchNumberOrId),
-            isValidUuid(batchNumberOrId) ? eq(batches.id, batchNumberOrId) : sql`1=0`
-          )
-        )
-      : or(
+        eq(batches.tenantId, tenantId),
+        or(
           eq(batches.batchNumber, batchNumberOrId),
           isValidUuid(batchNumberOrId) ? eq(batches.id, batchNumberOrId) : sql`1=0`
-        );
+        )
+      )
+      : or(
+        eq(batches.batchNumber, batchNumberOrId),
+        isValidUuid(batchNumberOrId) ? eq(batches.id, batchNumberOrId) : sql`1=0`
+      );
 
     let [targetBatch] = await db.select().from(batches).where(batchQuery).limit(1);
 
@@ -998,16 +1001,16 @@ export class ExecutiveService {
     if (!targetBatch) {
       const orderQuery = isTenantValid
         ? and(
-            eq(productionOrders.tenantId, tenantId),
-            or(
-              eq(productionOrders.orderNumber, batchNumberOrId),
-              isValidUuid(batchNumberOrId) ? eq(productionOrders.id, batchNumberOrId) : sql`1=0`
-            )
-          )
-        : or(
+          eq(productionOrders.tenantId, tenantId),
+          or(
             eq(productionOrders.orderNumber, batchNumberOrId),
             isValidUuid(batchNumberOrId) ? eq(productionOrders.id, batchNumberOrId) : sql`1=0`
-          );
+          )
+        )
+        : or(
+          eq(productionOrders.orderNumber, batchNumberOrId),
+          isValidUuid(batchNumberOrId) ? eq(productionOrders.id, batchNumberOrId) : sql`1=0`
+        );
 
       const [order] = await db.select().from(productionOrders).where(orderQuery).limit(1);
       if (order) {
@@ -1071,7 +1074,7 @@ export class ExecutiveService {
     }
 
     if (bomItemRows.length > 0) {
-      const allSkus = await db.select().from(skus);
+      const allSkus = await db.select().from(skus).where(eq(skus.tenantId, resolvedTenantId));
       const skuMap = new Map(allSkus.map(s => [s.id, s]));
 
       for (const item of bomItemRows) {
@@ -1081,7 +1084,7 @@ export class ExecutiveService {
         const totalItemCost = actualOutputUnits * qtyRequired * itemUnitCost;
 
         const isPack = (item.stage || "").toUpperCase() === "PACKAGING" ||
-                       (compSku && compSku.category === "PACKAGING");
+          (compSku && compSku.category === "PACKAGING");
 
         if (isPack) {
           packagingMaterialCost += totalItemCost;
@@ -1240,7 +1243,7 @@ export class ExecutiveService {
               actualVolume: po.producedQuantity && Number(po.producedQuantity) > 0 ? po.producedQuantity : po.targetQuantity,
               uom: "Units",
               status: "Completed"
-            }).catch(() => {});
+            }).catch(() => { });
           }
           dbBatches = isTenantValid
             ? await db.select().from(batches).where(eq(batches.tenantId, tenantId))
@@ -1265,8 +1268,8 @@ export class ExecutiveService {
         const targetBatchNumber = validBatch ? validBatch.batchNumber : dbBatches[0].batchNumber;
         const calculated = await this.calculateActualProductionCost(tenantId, targetBatchNumber);
 
-        const varianceStr = calculated.varianceAmount >= 0 
-          ? `+$${calculated.varianceAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` 
+        const varianceStr = calculated.varianceAmount >= 0
+          ? `+$${calculated.varianceAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
           : `-$${Math.abs(calculated.varianceAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
         const currentData = {
@@ -1344,7 +1347,7 @@ export class ExecutiveService {
         }
 
         const netVar = totalActualSpend - totalStandardBudget;
-        const totalCostVarianceStr = netVar >= 0 
+        const totalCostVarianceStr = netVar >= 0
           ? `+$${netVar.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
           : `-$${Math.abs(netVar).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 
@@ -1714,9 +1717,9 @@ export class ExecutiveService {
       incomingDemandWeek: "142,000 Cases",
       demandCoverage: "98.5%",
       backlog: [
-        { customer: "Costco Wholesale", product: "Apple Juice 1L", qty: "12,000 Cases", due: "2026-09-04", status: "Scheduled" },
-        { customer: "Walmart Stores", product: "Apple Juice 500ML", qty: "8,500 Cases", due: "2026-09-06", status: "Staged" },
-        { customer: "Target Corp", product: "Apple Juice 1L", qty: "6,200 Cases", due: "2026-09-08", status: "Pending Reserve" }
+        { customer: "Atlas Wholesale Club", product: "Apple Juice 1L", qty: "12,000 Cases", due: "2026-09-04", status: "Scheduled" },
+        { customer: "Summit Retail Partners", product: "Apple Juice 500ML", qty: "8,500 Cases", due: "2026-09-06", status: "Staged" },
+        { customer: "Pinnacle Markets", product: "Apple Juice 1L", qty: "6,200 Cases", due: "2026-09-08", status: "Pending Reserve" }
       ]
     };
   }
@@ -1737,9 +1740,9 @@ export class ExecutiveService {
       leadTimeDays: "2.4 Days",
       slaExcursions: 2,
       serviceMetrics: [
-        { customer: "Walmart Stores", targetSla: "98.0%", actualSla: "94.8%", status: "At Risk" },
-        { customer: "Costco Wholesale", targetSla: "97.0%", actualSla: "99.1%", status: "Optimal" },
-        { customer: "Target Corp", targetSla: "95.0%", actualSla: "97.5%", status: "Optimal" }
+        { customer: "Summit Retail Partners", targetSla: "98.0%", actualSla: "94.8%", status: "At Risk" },
+        { customer: "Atlas Wholesale Club", targetSla: "97.0%", actualSla: "99.1%", status: "Optimal" },
+        { customer: "Pinnacle Markets", targetSla: "95.0%", actualSla: "97.5%", status: "Optimal" }
       ]
     };
   }
@@ -1940,44 +1943,11 @@ export class ExecutiveService {
   // --- REPORTS ---
   async getReports(tenantId: string) {
     return {
-      activeReportsCount: 4,
+      activeReportsCount: 0,
       dataFreshness: "Real-Time",
       auditCompliance: "100%",
       scheduledDelivery: "Weekly",
-      reports: [
-        {
-          id: "EXEC-01",
-          name: "Enterprise Cost & Variance Report (MTD)",
-          category: "Finance & Cost",
-          date: "2026-08-31",
-          cadence: "Monthly",
-          format: "PDF / Ledger"
-        },
-        {
-          id: "EXEC-02",
-          name: "Multi-Plant OEE & Volume Performance Summary",
-          category: "Operations",
-          date: "2026-08-31",
-          cadence: "Weekly (Every Monday)",
-          format: "PDF / CSV"
-        },
-        {
-          id: "EXEC-03",
-          name: "Continuous Improvement Annualized Savings Audit",
-          category: "Continuous Improvement",
-          date: "2026-08-31",
-          cadence: "Quarterly",
-          format: "Executive Ledger"
-        },
-        {
-          id: "EXEC-04",
-          name: "Regional SLA Service Level Scorecard",
-          category: "Customer Service",
-          date: "2026-08-31",
-          cadence: "Weekly",
-          format: "PDF / CSV"
-        }
-      ]
+      reports: []
     };
   }
 
@@ -2016,11 +1986,8 @@ export class ExecutiveService {
     }
 
     return {
-      unreadCount: 2,
-      notifications: [
-        { id: 1, type: "system", read: false, title: "SLA Warning — Walmart Order Backlog", msg: "Order cycle time nearing SLA limit. Action required to prevent penalty exposure.", time: "1 hr ago", path: "/executive/business/service-level" },
-        { id: 2, type: "finance", read: false, title: "Cost Variance Excursion — Raw Materials", msg: "Raw materials price variance up +$5,200 due to concentrate drift.", time: "3 hrs ago", path: "/executive/finance/variance" }
-      ]
+      unreadCount: 0,
+      notifications: []
     };
   }
 
@@ -2067,6 +2034,11 @@ export class ExecutiveService {
   }
 
   async clearAllNotifications(tenantId: string, input: any, userId: string) {
+    try {
+      await db.delete(notifications);
+    } catch (err) {
+      console.warn("clearAllNotifications DB delete fallback:", err);
+    }
     return {
       success: true,
       message: "All notifications cleared."
@@ -2093,8 +2065,8 @@ export class ExecutiveService {
         return {
           email: dbUser.email || "victoria.sterling@maintenx.internal",
           phone: dbUser.phone || "+1 (555) 999-0000",
-          plant: plantName,
-          shift: "Corporate (09:00 - 17:00)",
+          plant: dbUser.plantLocation || plantName,
+          shift: dbUser.shift || "Corporate (09:00 - 17:00)",
           role: "VP of Global Manufacturing Operations",
           name: `${dbUser.firstName || 'Victoria'} ${dbUser.lastName || 'Sterling'}`,
           employeeId: `EMP-${dbUser.id.slice(0, 4).toUpperCase()}`,
@@ -2134,7 +2106,9 @@ export class ExecutiveService {
           .set({
             firstName: names[0] || undefined,
             lastName: names.slice(1).join(" ") || undefined,
-            phone: input.phone || undefined
+            phone: input.phone || undefined,
+            plantLocation: input.plant || input.plantLocation || undefined,
+            shift: input.shift || undefined
           })
           .where(eq(users.id, userId));
       }

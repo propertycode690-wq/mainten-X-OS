@@ -2,7 +2,7 @@ import { db } from '../config/database.js';
 import { sql } from 'drizzle-orm';
 
 async function checkAndClean() {
-  console.log('=== DATABASE INTEGRITY AUDIT FOR MEAT COMPANY 1 ===\n');
+  console.log('=== DATABASE INTEGRITY AUDIT FOR DEMO MANUFACTURING CORP. ===\n');
 
   // 1. Check users
   const usersRes: any = await db.execute(sql`SELECT id, email, first_name, last_name, department FROM public.users ORDER BY email ASC`);

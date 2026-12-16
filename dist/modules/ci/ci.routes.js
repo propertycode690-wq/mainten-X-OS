@@ -27,6 +27,8 @@ async function ciRoutes(fastify) {
     fastify.get("/rca/summary", { schema: { tags: ["RCA 2.0"], summary: "Get RCA Hub Summary KPIs" } }, ci_controller_js_1.ciController.getRCASummary.bind(ci_controller_js_1.ciController));
     // 4. Evidence Locker
     fastify.get("/rca/evidence", { schema: { tags: ["RCA 2.0"], summary: "List RCA Evidence Items" } }, ci_controller_js_1.ciController.getEvidence.bind(ci_controller_js_1.ciController));
+    fastify.post("/rca/evidence/upload", { schema: { tags: ["RCA 2.0"], summary: "Upload RCA Evidence File" } }, ci_controller_js_1.ciController.uploadEvidenceFile.bind(ci_controller_js_1.ciController));
+    fastify.get("/rca/evidence/file/:filename", { schema: { tags: ["RCA 2.0"], summary: "Download/View RCA Evidence File" } }, ci_controller_js_1.ciController.getEvidenceFile.bind(ci_controller_js_1.ciController));
     fastify.post("/rca/evidence", { schema: { tags: ["RCA 2.0"], summary: "Log RCA Evidence Item" } }, ci_controller_js_1.ciController.createEvidence.bind(ci_controller_js_1.ciController));
     fastify.put("/rca/evidence/:id", { schema: { tags: ["RCA 2.0"], summary: "Update RCA Evidence Item" } }, ci_controller_js_1.ciController.updateEvidence.bind(ci_controller_js_1.ciController));
     fastify.delete("/rca/evidence/:id", { schema: { tags: ["RCA 2.0"], summary: "Delete RCA Evidence Item" } }, ci_controller_js_1.ciController.deleteEvidence.bind(ci_controller_js_1.ciController));

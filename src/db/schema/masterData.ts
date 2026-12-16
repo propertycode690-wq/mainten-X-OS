@@ -7,7 +7,7 @@ export const productFamilies = pgTable("product_families", {
   code: varchar("code", { length: 50 }).notNull(),
   name: varchar("name", { length: 255 }).notNull(),
   category: varchar("category", { length: 100 }).default("Finished Goods"),
-  plantId: varchar("plant_id", { length: 100 }),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "set null" }),
   allergenRisk: varchar("allergen_risk", { length: 100 }).default("None"),
   standardMargin: varchar("standard_margin", { length: 50 }).default("55.0%"),
   status: varchar("status", { length: 50 }).default("Active"),
@@ -33,6 +33,7 @@ export const skus = pgTable("skus", {
   pickingPolicy: varchar("picking_policy", { length: 50 }), // "FEFO", "FIFO"
   minStockLevel: numeric("min_stock_level", { precision: 12, scale: 2 }).default("1000"),
   maxStockLevel: numeric("max_stock_level", { precision: 12, scale: 2 }).default("50000"),
+  description: text("description"),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -51,7 +52,8 @@ export const boms = pgTable("boms", {
   isDefault: boolean("is_default").default(true).notNull(),
   status: varchar("status", { length: 50 }).default("ACTIVE").notNull(),
   approvalStatus: varchar("approval_status", { length: 50 }).default("Draft"),
-  createdBy: varchar("created_by", { length: 100 }).default("Ronald Robinson"),
+  effectiveDate: timestamp("effective_date"),
+  createdBy: varchar("created_by", { length: 100 }).default("Sarah Jenkins"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

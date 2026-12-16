@@ -40,7 +40,7 @@ export async function runBatchQualityMigration() {
         date VARCHAR(50) NOT NULL,
         status VARCHAR(50) DEFAULT 'RELEASED',
         coa_url VARCHAR(255) DEFAULT 'COA-BAT-2026-0888.pdf',
-        auditor VARCHAR(150) DEFAULT 'Stephanie Kuzmych',
+        auditor VARCHAR(150) DEFAULT 'Dr. Rachel Thorne',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
       );
@@ -59,7 +59,7 @@ export async function runBatchQualityMigration() {
         type VARCHAR(255) NOT NULL,
         result VARCHAR(50) DEFAULT 'PASS',
         date VARCHAR(50) NOT NULL,
-        officer VARCHAR(150) DEFAULT 'Stephanie Kuzmych',
+        officer VARCHAR(150) DEFAULT 'Dr. Rachel Thorne',
         details TEXT DEFAULT '',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()

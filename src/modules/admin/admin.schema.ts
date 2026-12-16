@@ -1,14 +1,21 @@
 import { z } from "zod";
 
 export const provisionUserSchema = z.object({
-  name: z.string({ required_error: "User name is required" }).min(2, "Name must be at least 2 characters"),
-  email: z.string({ required_error: "Email is required" }).email("Please provide a valid email address"),
+  name: z.string({ required_error: "Full Name is required" }).min(2, "Full Name must be at least 2 characters"),
+  email: z.string({ required_error: "Email Address is required" }).email("Please provide a valid Email Address"),
   role: z.string({ required_error: "Role is required" }).min(2, "Role cannot be empty"),
+  roleId: z.string().optional(),
   department: z.string().optional(),
+  departmentId: z.string().optional(),
   plant: z.string().optional(),
   plantId: z.string().optional(),
-  status: z.string().default("ACTIVE").optional(),
-  password: z.string().min(6, "Password must be at least 6 characters").optional(),
+  status: z.string().default("Active").optional(),
+  password: z
+    .string()
+    .optional()
+    .refine((val) => !val || val.trim().length === 0 || val.trim().length >= 6, {
+      message: "Password must be at least 6 characters",
+    }),
 });
 
 export type ProvisionUserInput = z.infer<typeof provisionUserSchema>;
@@ -18,14 +25,22 @@ export const updateUserStatusSchema = z.object({
 });
 
 export const editUserSchema = z.object({
-  name: z.string().min(2, "Name must be at least 2 characters").optional(),
-  email: z.string().email("Valid email is required").optional(),
+  name: z.string().min(2, "Full Name must be at least 2 characters").optional(),
+  email: z.string().email("Valid Email Address is required").optional(),
   role: z.string().optional(),
+  roleId: z.string().optional(),
   department: z.string().optional(),
+  departmentId: z.string().optional(),
   plant: z.string().optional(),
   plantId: z.string().optional(),
   status: z.string().optional(),
   phone: z.string().optional(),
+  password: z
+    .string()
+    .optional()
+    .refine((val) => !val || val.trim().length === 0 || val.trim().length >= 6, {
+      message: "Password must be at least 6 characters",
+    }),
 });
 
 export const bulkUpdateUserStatusSchema = z.object({
@@ -33,16 +48,18 @@ export const bulkUpdateUserStatusSchema = z.object({
 });
 
 export const createInvitationSchema = z.object({
-  email: z.string({ required_error: "Email is required" }).email("Valid email is required"),
+  email: z.string({ required_error: "Email Address is required" }).email("Valid Email Address is required"),
   role: z.string({ required_error: "Role is required" }).min(2, "Role cannot be empty"),
+  roleId: z.string().optional(),
   department: z.string().optional(),
+  departmentId: z.string().optional(),
   plantId: z.string().optional(),
 });
 
 export const updateInvitationSchema = createInvitationSchema.partial();
 
 export const createRoleSchema = z.object({
-  name: z.string({ required_error: "Role name is required" }).min(2, "Role name must be at least 2 characters"),
+  name: z.string({ required_error: "Role Name is required" }).min(2, "Role Name must be at least 2 characters"),
   code: z.string().optional(),
   description: z.string().optional(),
   permissions: z.array(z.string()).optional(),

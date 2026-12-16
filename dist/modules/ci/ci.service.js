@@ -1,7 +1,13 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ciService = exports.CIService = void 0;
+const fs_1 = __importDefault(require("fs"));
+const path_1 = __importDefault(require("path"));
 const database_js_1 = require("../../config/database.js");
+const notifyHandoff_js_1 = require("../../shared/utils/notifyHandoff.js");
 const isUuid = (str) => typeof str === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 class CIService {
     // ============================================================================
@@ -249,10 +255,12 @@ class CIService {
         return this.mapInvestigation(res.rows[0]);
     }
     async createInvestigation(data, userContext) {
-        const nextSeqRes = await database_js_1.pool.query("SELECT COUNT(*) FROM ci_rca_investigations");
-        const count = Number(nextSeqRes.rows[0].count) + 1;
         const year = new Date().getFullYear();
-        const newId = data.id || `RCA-${year}-${String(count).padStart(3, "0")}`;
+        const seqRes = await database_js_1.pool.query(`SELECT COALESCE(MAX(CAST(substring(id FROM '^RCA-[0-9]{4}-([0-9]+)$') AS INTEGER)), 0) AS max_seq
+       FROM ci_rca_investigations
+       WHERE id LIKE $1`, [`RCA-${year}-%`]);
+        const nextSeq = Number(seqRes.rows[0]?.max_seq || 0) + 1;
+        const newId = data.id || `RCA-${year}-${String(nextSeq).padStart(3, "0")}`;
         const userName = userContext?.userName || "Lead CI Engineer";
         const tId = isUuid(userContext?.tenantId) ? userContext.tenantId : null;
         const res = await database_js_1.pool.query(`INSERT INTO ci_rca_investigations (
@@ -264,18 +272,18 @@ class CIService {
       RETURNING *`, [
             newId,
             data.plantId || userContext?.plantId || "PLT-01",
-            data.title || "Critical Component Failure Investigation",
+            data.title || "Investigation",
             data.stage || "PACKAGING",
-            data.assetId || "AST-001",
-            data.assetName || "Primary Production Asset",
-            data.lineId || "LIN-01",
-            data.lineName || "Line 1 — Production",
+            data.assetId || "",
+            data.assetName || "",
+            data.lineId || "",
+            data.lineName || "",
             data.sourceBreakdownId || null,
             data.sourceWorkOrderId || null,
             data.severity || "High",
             data.status || "Open",
             data.currentPhase || "Event",
-            data.problemStatement || "Problem statement pending technical review.",
+            data.problemStatement || "",
             data.leadInvestigator || userName,
             JSON.stringify(data.teamMembers || [userName]),
             data.eventDate || new Date().toISOString().substring(0, 10),
@@ -428,6 +436,60 @@ class CIService {
     // ============================================================================
     // 3. EVIDENCE LOCKER
     // ============================================================================
+    evidenceColumnsEnsured = false;
+    async ensureEvidenceColumns() {
+        if (this.evidenceColumnsEnsured)
+            return;
+        await database_js_1.pool.query(`
+      ALTER TABLE ci_rca_evidence
+        ADD COLUMN IF NOT EXISTS sample_id VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS updated_by VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS activity_history JSONB DEFAULT '[]'::jsonb
+    `);
+        this.evidenceColumnsEnsured = true;
+    }
+    getEvidenceUploadDir() {
+        const dir = path_1.default.resolve(process.cwd(), "uploads", "ci-evidence");
+        if (!fs_1.default.existsSync(dir)) {
+            fs_1.default.mkdirSync(dir, { recursive: true });
+        }
+        return dir;
+    }
+    async saveUploadedEvidenceFile(payload) {
+        const allowedExts = new Set([".jpg", ".jpeg", ".png", ".pdf", ".csv", ".xls", ".xlsx", ".txt"]);
+        const rawName = path_1.default.basename(payload.fileName || "evidence");
+        const ext = path_1.default.extname(rawName).toLowerCase();
+        if (!allowedExts.has(ext)) {
+            throw new Error(`Unsupported file type "${ext || "unknown"}". Allowed: JPG, JPEG, PNG, PDF, CSV, XLS, XLSX, TXT`);
+        }
+        const base64Clean = String(payload.base64Data || "").replace(/^data:[^;]+;base64,/, "");
+        if (!base64Clean) {
+            throw new Error("Empty file data");
+        }
+        const buffer = Buffer.from(base64Clean, "base64");
+        if (buffer.length > 10 * 1024 * 1024) {
+            throw new Error("File size exceeds 10 MB limit");
+        }
+        const safeStem = rawName.replace(ext, "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60) || "file";
+        const storedName = `${Date.now()}_${safeStem}${ext}`;
+        const fullPath = path_1.default.join(this.getEvidenceUploadDir(), storedName);
+        fs_1.default.writeFileSync(fullPath, buffer);
+        return {
+            fileUrl: `/api/v1/ci/rca/evidence/file/${encodeURIComponent(storedName)}`,
+            storedName,
+            originalName: rawName,
+            size: buffer.length,
+        };
+    }
+    getUploadedEvidenceFilePath(storedName) {
+        const safeName = path_1.default.basename(storedName);
+        const fullPath = path_1.default.join(this.getEvidenceUploadDir(), safeName);
+        if (!fs_1.default.existsSync(fullPath)) {
+            throw new Error("Evidence file not found");
+        }
+        return fullPath;
+    }
     mapEvidence(r) {
         return {
             id: r.id,
@@ -436,12 +498,17 @@ class CIService {
             title: r.title,
             details: r.details,
             fileUrl: r.file_url,
+            sampleId: r.sample_id || null,
             uploadedBy: r.uploaded_by,
             date: r.date,
+            updatedBy: r.updated_by || null,
+            updatedAt: r.updated_at || null,
+            activityHistory: Array.isArray(r.activity_history) ? r.activity_history : [],
             createdAt: r.created_at,
         };
     }
     async listEvidence(rcaId) {
+        await this.ensureEvidenceColumns();
         let query = "SELECT * FROM ci_rca_evidence";
         const params = [];
         if (rcaId && rcaId !== "ALL") {
@@ -453,21 +520,37 @@ class CIService {
         return res.rows.map(this.mapEvidence);
     }
     async createEvidence(data, userContext) {
-        const seq = await database_js_1.pool.query("SELECT COUNT(*) FROM ci_rca_evidence");
-        const count = Number(seq.rows[0].count) + 1;
-        const newId = data.id || `EVD-${String(count).padStart(2, "0")}`;
+        await this.ensureEvidenceColumns();
+        if (!data.rcaId) {
+            throw new Error("Related Investigation (rcaId) is required");
+        }
+        const seq = await database_js_1.pool.query(`SELECT COALESCE(MAX(CAST(substring(id FROM '^EVD-([0-9]+)$') AS INTEGER)), 0) AS max_seq FROM ci_rca_evidence`);
+        const nextSeq = Number(seq.rows[0]?.max_seq || 0) + 1;
+        const newId = data.id || `EVD-${String(nextSeq).padStart(2, "0")}`;
         const userName = userContext?.userName || "Lead CI Engineer";
-        const res = await database_js_1.pool.query(`INSERT INTO ci_rca_evidence (id, rca_id, type, title, details, file_url, uploaded_by, date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        const nowIso = new Date().toISOString();
+        const initialHistory = [
+            {
+                action: "Uploaded",
+                by: data.uploadedBy || userName,
+                at: nowIso,
+                details: `Evidence "${data.title || "Untitled"}" added (${data.type || "Other"})`,
+            },
+        ];
+        const res = await database_js_1.pool.query(`INSERT INTO ci_rca_evidence (id, rca_id, type, title, details, file_url, sample_id, uploaded_by, date, updated_by, updated_at, activity_history)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), $11::jsonb)
        RETURNING *`, [
             newId,
-            data.rcaId || "RCA-2026-001",
-            data.type || "Physical Photo",
-            data.title || "Observation Evidence",
-            data.details || "Details pending input.",
+            data.rcaId,
+            data.type || "Other",
+            data.title || "Evidence Record",
+            data.details || "",
             data.fileUrl || null,
+            data.sampleId || null,
             data.uploadedBy || userName,
-            data.date || new Date().toISOString().substring(0, 10),
+            data.date || nowIso.substring(0, 10),
+            data.uploadedBy || userName,
+            JSON.stringify(initialHistory),
         ]);
         await this.logAudit({
             tenantId: userContext?.tenantId,
@@ -481,33 +564,66 @@ class CIService {
         return this.mapEvidence(res.rows[0]);
     }
     async updateEvidence(id, data, userContext) {
+        await this.ensureEvidenceColumns();
+        const existingRes = await database_js_1.pool.query("SELECT * FROM ci_rca_evidence WHERE id = $1", [id]);
+        if (existingRes.rows.length === 0) {
+            throw new Error(`Evidence ${id} not found`);
+        }
+        const existingRow = existingRes.rows[0];
+        const userName = userContext?.userName || "Lead CI Engineer";
         const fields = [];
         const values = [];
         let idx = 1;
-        if (data.rcaId !== undefined) {
+        const changed = [];
+        if (data.rcaId !== undefined && data.rcaId !== existingRow.rca_id) {
             fields.push(`rca_id = $${idx++}`);
             values.push(data.rcaId);
+            changed.push("Related Investigation");
         }
-        if (data.type !== undefined) {
+        if (data.type !== undefined && data.type !== existingRow.type) {
             fields.push(`type = $${idx++}`);
             values.push(data.type);
+            changed.push("Evidence Type");
         }
-        if (data.title !== undefined) {
+        if (data.title !== undefined && data.title !== existingRow.title) {
             fields.push(`title = $${idx++}`);
             values.push(data.title);
+            changed.push("Evidence Name");
         }
-        if (data.details !== undefined) {
+        if (data.details !== undefined && data.details !== existingRow.details) {
             fields.push(`details = $${idx++}`);
             values.push(data.details);
+            changed.push("Evidence Notes");
         }
-        if (data.fileUrl !== undefined) {
+        if (data.sampleId !== undefined && data.sampleId !== existingRow.sample_id) {
+            fields.push(`sample_id = $${idx++}`);
+            values.push(data.sampleId);
+            changed.push("Batch / Sample ID");
+        }
+        // Preserve original file_url: do not allow silent replacement unless no file existed before
+        if (!existingRow.file_url && data.fileUrl) {
             fields.push(`file_url = $${idx++}`);
             values.push(data.fileUrl);
+            changed.push("Attached File");
         }
         if (fields.length === 0) {
-            const existing = await database_js_1.pool.query("SELECT * FROM ci_rca_evidence WHERE id = $1", [id]);
-            return this.mapEvidence(existing.rows[0]);
+            return this.mapEvidence(existingRow);
         }
+        const prevHistory = Array.isArray(existingRow.activity_history) ? existingRow.activity_history : [];
+        const nextHistory = [
+            ...prevHistory,
+            {
+                action: "Updated",
+                by: userName,
+                at: new Date().toISOString(),
+                details: `Updated: ${changed.join(", ")}`,
+            },
+        ];
+        fields.push(`updated_by = $${idx++}`);
+        values.push(userName);
+        fields.push(`updated_at = NOW()`);
+        fields.push(`activity_history = $${idx++}::jsonb`);
+        values.push(JSON.stringify(nextHistory));
         values.push(id);
         const res = await database_js_1.pool.query(`UPDATE ci_rca_evidence SET ${fields.join(", ")} WHERE id = $${idx} RETURNING *`, values);
         await this.logAudit({
@@ -517,7 +633,7 @@ class CIService {
             action: "CI_EVIDENCE_UPDATED",
             entityType: "RCA Evidence",
             entityId: id,
-            newValues: data,
+            newValues: { ...data, changed },
         });
         return this.mapEvidence(res.rows[0]);
     }
@@ -719,6 +835,16 @@ class CIService {
             entityType: "CAPA Action",
             entityId: newId,
             newValues: { id: newId, description: data.description, owner: data.owner, dueDate: data.dueDate },
+        });
+        await (0, notifyHandoff_js_1.notifyHandoff)({
+            tenantId: userContext?.tenantId,
+            plantId: userContext?.plantId,
+            title: `New CAPA Action Assigned — ${newId}`,
+            message: `${data.description || "CAPA Action"} | Owner: ${data.owner || "Unassigned"} | Due: ${data.dueDate || "TBD"}`,
+            category: "CI",
+            severity: data.priority === "Critical" ? "CRITICAL" : "INFO",
+            targetRole: "CI",
+            linkUrl: "/ci/capa/corrective",
         });
         return this.mapCapa(res.rows[0]);
     }

@@ -10,6 +10,7 @@ export const customerOrders = pgTable("customer_orders", {
   customerName: varchar("customer_name", { length: 255 }).notNull(), // "Kroger Supermarkets"
   skuId: uuid("sku_id").references(() => skus.id, { onDelete: "restrict" }).notNull(),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  uom: varchar("uom", { length: 50 }),
   priority: varchar("priority", { length: 50 }).default("NORMAL"), // "URGENT", "NORMAL", "LOW"
   requestedDate: timestamp("requested_date").notNull(),
   scheduledDate: timestamp("scheduled_date"),
@@ -29,12 +30,14 @@ export const forecasts = pgTable("forecasts", {
   promoUplift: numeric("promo_uplift", { precision: 12, scale: 2 }).default("0.00"),
   overrideQuantity: numeric("override_quantity", { precision: 12, scale: 2 }),
   finalForecast: numeric("final_forecast", { precision: 12, scale: 2 }).notNull(),
+  uom: varchar("uom", { length: 50 }),
   mapeAccuracy: numeric("mape_accuracy", { precision: 5, scale: 2 }).default("94.60"),
   modelType: varchar("model_type", { length: 100 }).default("EXPONENTIAL_SMOOTHING"),
-  owner: varchar("owner", { length: 255 }).default("Ronald Robinson"),
+  owner: varchar("owner", { length: 255 }).default("Sarah Jenkins"),
   reason: text("reason"),
   status: varchar("status", { length: 50 }).default("Submitted"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
 export const apsSchedules = pgTable("aps_schedules", {
@@ -51,8 +54,19 @@ export const apsSchedules = pgTable("aps_schedules", {
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
   changeoverMinutes: integer("changeover_minutes").default(30),
   cipRequired: boolean("cip_required").default(false),
-  status: varchar("status", { length: 50 }).default("DRAFT").notNull(), // "DRAFT", "PUBLISHED", "LOCKED", "COMPLETED"
+  status: varchar("status", { length: 50 }).default("DRAFT").notNull(), // "DRAFT", "APPROVED", "PUBLISHED", "LOCKED", "COMPLETED"
   sequenceNumber: integer("sequence_number").default(1),
+  orderNumber: varchar("order_number", { length: 100 }),
+  mrpRequirementId: uuid("mrp_requirement_id"),
+  workingDays: integer("working_days").default(5),
+  shiftsPerDay: integer("shifts_per_day").default(2),
+  materialStatus: varchar("material_status", { length: 50 }).default("READY"),
+  materialOverride: boolean("material_override").default(false),
+  overrideAuthorizedBy: varchar("override_authorized_by", { length: 255 }),
+  overrideReason: text("override_reason"),
+  approvedBy: varchar("approved_by", { length: 255 }),
+  approvedAt: timestamp("approved_at"),
+  notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -73,8 +87,14 @@ export const mrpRequirements = pgTable("mrp_requirements", {
   scheduledReceipts: numeric("scheduled_receipts", { precision: 14, scale: 4 }).default("0.00"),
   netShortage: numeric("net_shortage", { precision: 14, scale: 4 }).notNull(),
   requiredDate: timestamp("required_date").notNull(),
-  status: varchar("status", { length: 50 }).default("SHORTAGE_ALERT"), // "CRITICAL", "SHORTAGE_ALERT", "COVERED"
+  status: varchar("status", { length: 50 }).default("SHORTAGE_ALERT"), // "CRITICAL", "SHORTAGE_ALERT", "COVERED", "APPROVED"
   suggestedAction: varchar("suggested_action", { length: 255 }),
+  requiresPurchaseOrder: boolean("requires_purchase_order").default(false),
+  supplierName: varchar("supplier_name", { length: 255 }),
+  leadTimeDays: integer("lead_time_days"),
+  approvedBy: varchar("approved_by", { length: 255 }),
+  approvedAt: timestamp("approved_at"),
+  calculationTrace: jsonb("calculation_trace"),
   calculatedAt: timestamp("calculated_at").defaultNow().notNull(),
 });
 
@@ -116,7 +136,7 @@ export const pmScheduleVersions = pgTable("pm_schedule_versions", {
   versionId: varchar("version_id", { length: 100 }).notNull(),
   title: varchar("title", { length: 255 }).notNull(),
   status: varchar("status", { length: 50 }).default("Draft").notNull(),
-  createdBy: varchar("created_by", { length: 255 }).default("Stefan Crawford (Plant Manager)"),
+  createdBy: varchar("created_by", { length: 255 }).default("Alex Morgan (Plant Manager)"),
   ordersCount: integer("orders_count").default(4),
   totalPlannedHours: numeric("total_planned_hours", { precision: 8, scale: 2 }).default("80.00"),
   utilizationPercent: numeric("utilization_percent", { precision: 5, scale: 2 }).default("90.00"),

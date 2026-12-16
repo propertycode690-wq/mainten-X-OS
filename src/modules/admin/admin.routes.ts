@@ -1,10 +1,15 @@
 import { FastifyInstance } from "fastify";
 import { adminController } from "./admin.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
+import { authorizeRoles } from "../../middleware/authorize.js";
+
+const requireAdmin = authorizeRoles(["admin", "company_admin", "system_admin", "super_admin", "master_admin"]);
 
 export async function adminRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
-  // Allow optional authentication so dashboard & management work seamlessly in both demo & live modes
+  // Every endpoint in this module exposes organization administration data or
+  // changes. Authentication and the Admin role are required for all routes.
+  fastify.addHook("preHandler", requireAdmin);
   fastify.get(
     "/dashboard",
     {
@@ -42,6 +47,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.post(
     "/users/provision",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Provision New Enterprise User Account",
@@ -65,6 +71,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.put(
     "/users/:id/status",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Update User Account Lockout / Active Status",
@@ -76,6 +83,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.put(
     "/users/:id",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Edit Enterprise User Details",
@@ -87,6 +95,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.delete(
     "/users/:id",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Delete Enterprise User Account",
@@ -98,6 +107,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.post(
     "/users/bulk-status",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Bulk Activate All or Emergency Lock All Users",
@@ -233,6 +243,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.post(
     "/roles",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Create New Custom Enterprise RBAC Role",
@@ -244,6 +255,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.put(
     "/roles/:id",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Update Enterprise RBAC Role",
@@ -255,6 +267,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.delete(
     "/roles/:id",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Delete Enterprise RBAC Role",
@@ -299,6 +312,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
   fastify.put(
     "/users/:userId/role",
     {
+      preHandler: [requireAdmin],
       schema: {
         tags: ["System Administration"],
         summary: "Reassign User Account to Role in Registry",

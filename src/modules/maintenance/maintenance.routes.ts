@@ -31,6 +31,8 @@ export async function maintenanceRoutes(fastify: FastifyInstance) {
   fastify.put("/pm-schedules/:id", { schema: { tags: ["Maintenance & CMMS"], summary: "Update PM Schedule" } }, maintenanceController.updatePMSchedule.bind(maintenanceController));
   fastify.patch("/pm-schedules/:id", { schema: { tags: ["Maintenance & CMMS"], summary: "Update PM Schedule" } }, maintenanceController.updatePMSchedule.bind(maintenanceController));
   fastify.delete("/pm-schedules/:id", { schema: { tags: ["Maintenance & CMMS"], summary: "Delete PM Schedule" } }, maintenanceController.deletePMSchedule.bind(maintenanceController));
+  fastify.get("/pm-checklists/templates", { schema: { tags: ["Maintenance & CMMS"], summary: "List PM Checklist Templates" } }, maintenanceController.getPMChecklistTemplates.bind(maintenanceController));
+  fastify.post("/pm-checklists/templates", { schema: { tags: ["Maintenance & CMMS"], summary: "Create PM Checklist Template" } }, maintenanceController.createPMChecklistTemplate.bind(maintenanceController));
   fastify.post("/pm-checklists/execute", { schema: { tags: ["Maintenance & CMMS"], summary: "Execute PM Checklist" } }, maintenanceController.executePMChecklist.bind(maintenanceController));
   fastify.post("/pm-checklists/draft", { schema: { tags: ["Maintenance & CMMS"], summary: "Save PM Checklist Draft" } }, maintenanceController.savePMChecklistDraft.bind(maintenanceController));
   fastify.post("/pm/execute", { schema: { tags: ["Maintenance & CMMS"], summary: "Execute PM" } }, maintenanceController.executePMChecklist.bind(maintenanceController));
@@ -41,6 +43,11 @@ export async function maintenanceRoutes(fastify: FastifyInstance) {
   fastify.post("/notifications/mark-all-read", { schema: { tags: ["Maintenance & CMMS"], summary: "Mark All Notifications as Read" } }, maintenanceController.markAllNotificationsRead.bind(maintenanceController));
   fastify.delete("/notifications", { schema: { tags: ["Maintenance & CMMS"], summary: "Clear All Notifications" } }, maintenanceController.clearNotifications.bind(maintenanceController));
   fastify.get("/profile", { schema: { tags: ["Maintenance & CMMS"], summary: "Get Maintenance Technician Profile" } }, maintenanceController.getProfile.bind(maintenanceController));
+  fastify.patch("/profile", { schema: { tags: ["Maintenance & CMMS"], summary: "Update Maintenance Technician Profile" } }, maintenanceController.updateProfile.bind(maintenanceController));
+  fastify.put("/profile", { schema: { tags: ["Maintenance & CMMS"], summary: "Update Maintenance Technician Profile" } }, maintenanceController.updateProfile.bind(maintenanceController));
+  fastify.get("/failure-codes", { schema: { tags: ["Maintenance & CMMS"], summary: "List Standardized Failure Codes" } }, maintenanceController.getFailureCodes.bind(maintenanceController));
+  fastify.post("/failure-codes", { schema: { tags: ["Maintenance & CMMS"], summary: "Create Failure Code" } }, maintenanceController.createFailureCode.bind(maintenanceController));
+  fastify.delete("/failure-codes/:id", { schema: { tags: ["Maintenance & CMMS"], summary: "Delete Failure Code" } }, maintenanceController.deleteFailureCode.bind(maintenanceController));
   fastify.post("/work-orders/:id/execution", { schema: { tags: ["Maintenance & CMMS"], summary: "Save Work Order Execution Record" } }, maintenanceController.saveWorkOrderExecution.bind(maintenanceController));
   fastify.patch("/work-orders/:id/execution", { schema: { tags: ["Maintenance & CMMS"], summary: "Update Work Order Execution Record" } }, maintenanceController.saveWorkOrderExecution.bind(maintenanceController));
   fastify.post("/work-orders/:id/parts", { schema: { tags: ["Maintenance & CMMS"], summary: "Issue Spare Part to Work Order" } }, maintenanceController.issueWorkOrderPart.bind(maintenanceController));

@@ -18,7 +18,7 @@ export async function runQaDispositionMigration() {
         protocol VARCHAR(255),
         instruction_notes TEXT,
         status VARCHAR(50) DEFAULT 'COMPLETED',
-        authorized_by VARCHAR(150) DEFAULT 'Stephanie Kuzmych (QA Manager & HACCP Lead)',
+        authorized_by VARCHAR(150) DEFAULT 'Dr. Rachel Thorne (QA Manager & HACCP Lead)',
         authorized_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()

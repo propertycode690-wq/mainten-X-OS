@@ -2,9 +2,16 @@ import { FastifyInstance } from "fastify";
 import { planningController } from "./planning.controller.js";
 import { productionController } from "../production/production.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
+import { authorizeRoles } from "../../middleware/authorize.js";
+
+const planningRoles = authorizeRoles([
+  "planner", "plant_manager", "supervisor", "line_lead",
+  "admin", "company_admin", "system_admin", "super_admin", "master_admin",
+]);
 
 export async function planningRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
+  fastify.addHook("preHandler", planningRoles);
 
   // Planning Command Center Dashboard KPI Summary
   fastify.get("/dashboard", { schema: { tags: ["Planning & Demand"], summary: "Planning Command Center Dashboard KPI Summary" } }, planningController.getPlanningDashboardSummary.bind(planningController));
@@ -44,7 +51,10 @@ export async function planningRoutes(fastify: FastifyInstance) {
   // Forecast Engine & APS & MRP
   fastify.post("/forecast/run", { schema: { tags: ["Planning & Demand"], summary: "Execute Statistical Forecast Engine" } }, planningController.runForecast.bind(planningController));
   fastify.get("/aps/schedules", { schema: { tags: ["Planning & Demand"], summary: "List Multi-Line APS Gantt Schedules" } }, planningController.getApsSchedules.bind(planningController));
-  fastify.post("/aps/schedules", { schema: { tags: ["Planning & Demand"], summary: "Publish APS Schedule" } }, planningController.createApsSchedule.bind(planningController));
+  fastify.post("/aps/schedules", { schema: { tags: ["Planning & Demand"], summary: "Create APS Schedule" } }, planningController.createApsSchedule.bind(planningController));
+  fastify.patch("/aps/schedules/:id", { schema: { tags: ["Planning & Demand"], summary: "Update APS Schedule" } }, planningController.updateApsSchedule.bind(planningController));
+  fastify.put("/aps/schedules/:id", { schema: { tags: ["Planning & Demand"], summary: "Update APS Schedule" } }, planningController.updateApsSchedule.bind(planningController));
+  fastify.post("/aps/schedules/:id/approve", { schema: { tags: ["Planning & Demand"], summary: "Approve APS Schedule" } }, planningController.approveApsSchedule.bind(planningController));
   fastify.patch("/aps/schedules/:id/reschedule", { schema: { tags: ["Planning & Demand"], summary: "Reschedule APS Order" } }, planningController.rescheduleApsSchedule.bind(planningController));
   fastify.post("/aps/reschedule", { schema: { tags: ["Planning & Demand"], summary: "Reschedule APS Order" } }, planningController.rescheduleApsSchedule.bind(planningController));
   fastify.post("/aps/schedules/:id/split", { schema: { tags: ["Planning & Demand"], summary: "Split APS Order" } }, planningController.splitApsSchedule.bind(planningController));
@@ -57,6 +67,8 @@ export async function planningRoutes(fastify: FastifyInstance) {
   fastify.get("/mrp/net-requirements", { schema: { tags: ["Planning & Demand"], summary: "Calculate MRP Net Requirements & Shortages" } }, planningController.getMrpExplosion.bind(planningController));
   fastify.post("/mrp/net-requirements", { schema: { tags: ["Planning & Demand"], summary: "Calculate MRP Net Requirements & Shortages" } }, planningController.getMrpExplosion.bind(planningController));
   fastify.post("/mrp/net-requirements/generate", { schema: { tags: ["Planning & Demand"], summary: "Generate Fresh MRP Requirements from Demand & BOMs" } }, planningController.generateMrpRequirements.bind(planningController));
+  fastify.post("/mrp/net-requirements/:id/approve", { schema: { tags: ["Planning & Demand"], summary: "Approve MRP Requirement Plan" } }, planningController.approveMrpRequirement.bind(planningController));
+  fastify.post("/mrp/approve", { schema: { tags: ["Planning & Demand"], summary: "Approve MRP Plans" } }, planningController.approveMrpRequirement.bind(planningController));
   fastify.get("/mrp/net-requirements/:id", { schema: { tags: ["Planning & Demand"], summary: "Get MRP Net Requirement By ID" } }, planningController.getMrpRequirementById.bind(planningController));
   fastify.patch("/mrp/net-requirements/:id", { schema: { tags: ["Planning & Demand"], summary: "Update MRP Net Requirement" } }, planningController.updateMrpRequirement.bind(planningController));
   fastify.put("/mrp/net-requirements/:id", { schema: { tags: ["Planning & Demand"], summary: "Update MRP Net Requirement" } }, planningController.updateMrpRequirement.bind(planningController));

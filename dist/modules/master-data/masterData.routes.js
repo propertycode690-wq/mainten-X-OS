@@ -22,8 +22,6 @@ async function masterDataRoutes(fastify) {
                 requiredPerm = ["bom___recipe.edit", "bom_recipe.edit"];
             else if (method === "DELETE")
                 requiredPerm = ["bom___recipe.delete", "bom_recipe.delete"];
-            else if (method === "GET")
-                requiredPerm = ["bom___recipe.view", "bom_recipe.view"];
         }
         else if (url.includes("/skus")) {
             if (method === "POST")
@@ -32,8 +30,6 @@ async function masterDataRoutes(fastify) {
                 requiredPerm = "sku_master.edit";
             else if (method === "DELETE")
                 requiredPerm = "sku_master.delete";
-            else if (method === "GET")
-                requiredPerm = "sku_master.view";
         }
         else if (url.includes("/work-centers") || url.includes("/lines")) {
             if (method === "POST")

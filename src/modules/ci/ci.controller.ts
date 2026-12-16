@@ -85,6 +85,38 @@ export class CIController {
     return reply.send(formatSuccess(data));
   }
 
+  async uploadEvidenceFile(request: FastifyRequest, reply: FastifyReply) {
+    const body = (request.body || {}) as { fileName?: string; mimeType?: string; base64Data?: string };
+    if (!body.fileName || !body.base64Data) {
+      return reply.status(400).send({ success: false, message: "fileName and base64Data are required" });
+    }
+    const data = await ciService.saveUploadedEvidenceFile({
+      fileName: body.fileName,
+      mimeType: body.mimeType,
+      base64Data: body.base64Data,
+    });
+    return reply.status(201).send(formatSuccess(data, "File uploaded successfully"));
+  }
+
+  async getEvidenceFile(request: FastifyRequest<{ Params: { filename: string } }>, reply: FastifyReply) {
+    const fs = await import("fs");
+    const path = await import("path");
+    const fullPath = ciService.getUploadedEvidenceFilePath(request.params.filename);
+    const ext = path.extname(fullPath).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".png": "image/png",
+      ".pdf": "application/pdf",
+      ".csv": "text/csv",
+      ".txt": "text/plain",
+      ".xls": "application/vnd.ms-excel",
+      ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    };
+    reply.header("Content-Type", mimeMap[ext] || "application/octet-stream");
+    return reply.send(fs.createReadStream(fullPath));
+  }
+
   async createEvidence(request: FastifyRequest, reply: FastifyReply) {
     const ctx = this.getUserContext(request);
     const data = await ciService.createEvidence(request.body as any, ctx);
@@ -181,13 +213,22 @@ export class CIController {
   }
 
   async verifyCapaEffectiveness(
-    request: FastifyRequest<{ Params: { id: string }; Body: { effectivenessResult: string } }>,
+    request: FastifyRequest<{
+      Params: { id: string };
+      Body: { effectivenessResult: string; verificationNotes?: string; returnStatus?: string };
+    }>,
     reply: FastifyReply
   ) {
-    const { effectivenessResult } = request.body || {};
+    const { effectivenessResult, verificationNotes, returnStatus } = request.body || {};
     const ctx = this.getUserContext(request);
-    const data = await ciService.verifyCapaEffectiveness(request.params.id, effectivenessResult || "Verified Effective", ctx);
-    return reply.send(formatSuccess(data, "CAPA Action verified effective"));
+    const data = await ciService.verifyCapaEffectiveness(
+      request.params.id,
+      effectivenessResult || "Effective",
+      ctx,
+      verificationNotes,
+      returnStatus
+    );
+    return reply.send(formatSuccess(data, "Action verification recorded"));
   }
 
   async deleteCapaAction(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
@@ -370,6 +411,12 @@ export class CIController {
     const ctx = this.getUserContext(request);
     const data = await ciService.launchRcaFromBadActor(request.params.assetId, ctx);
     return reply.status(201).send(formatSuccess(data, `RCA launched for Bad Actor asset ${request.params.assetId}`));
+  }
+
+  async getResponsibleUsers(request: FastifyRequest, reply: FastifyReply) {
+    const ctx = this.getUserContext(request);
+    const data = await ciService.getResponsibleUsers(ctx);
+    return reply.send(formatSuccess(data));
   }
 }
 

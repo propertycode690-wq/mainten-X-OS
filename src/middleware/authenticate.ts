@@ -1,135 +1,86 @@
 import { FastifyReply, FastifyRequest } from "fastify";
 import { db } from "../config/database.js";
-import { tenants, plants, users } from "../db/schema/index.js";
-import { eq } from "drizzle-orm";
+import { tenants, users, plants, roles, userRoles } from "../db/schema/index.js";
+import { and, eq } from "drizzle-orm";
+import { UnauthorizedError } from "../shared/errors/AppError.js";
 
+/**
+ * Establish request identity exclusively from a verified JWT and the matching
+ * active user record. Tenant headers may confirm the claim but can never
+ * establish identity or switch a user into another tenant.
+ */
 export async function authenticate(request: FastifyRequest, _reply: FastifyReply) {
-  const headerTenantId = (request.headers["x-tenant-id"] as string | undefined)?.trim();
-  const headerTenantName = (request.headers["x-tenant-name"] as string | undefined)?.trim();
-
   try {
-    if (request.headers.authorization) {
-      await request.jwtVerify();
-    }
+    await request.jwtVerify();
   } catch {
-    // JWT verification failed — continue to fallback scoping
+    throw new UnauthorizedError("A valid authentication token is required", "UNAUTHORIZED");
   }
 
-  const currentUser = (request as any).user;
-
-  // 1. If JWT decoded successfully
-  if (currentUser) {
-    if (headerTenantId) {
-      try {
-        const [t] = await db.select().from(tenants).where(eq(tenants.id, headerTenantId)).limit(1);
-        if (t) {
-          currentUser.tenantId = headerTenantId;
-        }
-      } catch (_) {}
-    }
-    if (currentUser.tenantId) {
-      try {
-        const [t] = await db.select().from(tenants).where(eq(tenants.id, currentUser.tenantId)).limit(1);
-        if (!t) {
-          currentUser.tenantId = undefined;
-        }
-      } catch (_) {}
-    }
-    if (!currentUser.tenantId) {
-      try {
-        const [demoTenant] = await db.select().from(tenants).limit(1);
-        currentUser.tenantId = demoTenant?.id;
-      } catch (_) {}
-    }
-    if (!currentUser.plantId && currentUser.tenantId) {
-      try {
-        const [p] = await db.select().from(plants).where(eq(plants.tenantId, currentUser.tenantId)).limit(1);
-        if (p) currentUser.plantId = p.id;
-      } catch (_) {}
-    }
-    if (!currentUser.tenantId) {
-      currentUser.tenantId = headerTenantId || null;
-    }
-    return;
+  const claims = (request as any).user as Record<string, any> | undefined;
+  if (!claims) throw new UnauthorizedError("A valid authentication token is required", "UNAUTHORIZED");
+  const userId = claims?.userId || claims?.sub;
+  const tenantId = claims?.tenantId;
+  if (typeof userId !== "string" || typeof tenantId !== "string") {
+    throw new UnauthorizedError("Authentication token is missing required identity claims", "INVALID_TOKEN");
   }
 
-  // 2. If X-Tenant-Id header was provided
-  if (headerTenantId) {
-    try {
-      const [t] = await db.select().from(tenants).where(eq(tenants.id, headerTenantId)).limit(1);
-      if (t) {
-        const [p] = await db.select().from(plants).where(eq(plants.tenantId, t.id)).limit(1);
-        (request as any).user = {
-          id: `admin-${t.id}`,
-          tenantId: t.id,
-          plantId: p?.id || "PLT-01",
-          role: "admin",
-          email: `admin@${t.slug || "maintenx.com"}`,
-          isMasterAdmin: false,
-        };
-        return;
-      }
-    } catch (e: any) {
-      console.warn("authenticate headerTenantId lookup failed:", e.message);
-    }
+  const headerTenantId = (request.headers["x-tenant-id"] as string | undefined)?.trim();
+  if (headerTenantId && headerTenantId !== tenantId) {
+    throw new UnauthorizedError("Requested tenant does not match the authenticated tenant", "TENANT_MISMATCH");
   }
 
-  // 3. If X-Tenant-Name was provided
-  if (headerTenantName) {
-    try {
-      const [t] = await db.select().from(tenants).where(eq(tenants.name, headerTenantName)).limit(1);
-      if (t) {
-        const [p] = await db.select().from(plants).where(eq(plants.tenantId, t.id)).limit(1);
-        (request as any).user = {
-          id: `admin-${t.id}`,
-          tenantId: t.id,
-          plantId: p?.id || "PLT-01",
-          role: "admin",
-          email: `admin@${t.slug || "maintenx.com"}`,
-          isMasterAdmin: false,
-        };
-        return;
-      }
-    } catch (e: any) {
-      console.warn("authenticate headerTenantName lookup failed:", e.message);
-    }
+  const [identity] = await db
+    .select({
+      id: users.id,
+      tenantId: users.tenantId,
+      plantId: users.plantId,
+      roleId: users.roleId,
+      isMasterAdmin: users.isMasterAdmin,
+      status: users.status,
+    })
+    .from(users)
+    .where(and(eq(users.id, userId), eq(users.tenantId, tenantId)))
+    .limit(1);
+
+  if (!identity || identity.status !== "ACTIVE") {
+    throw new UnauthorizedError("Authenticated account is unavailable", "INVALID_IDENTITY");
   }
 
-  // 4. Default Enterprise Tenant & Plant Fallback (ensures development, demo mode, and unauthenticated page loads never throw 500)
-  try {
-    const [demoTenant] = await db.select().from(tenants).limit(1);
-    if (demoTenant) {
-      const [demoPlant] = await db.select().from(plants).where(eq(plants.tenantId, demoTenant.id)).limit(1);
-      (request as any).user = {
-        id: `demo-${demoTenant.id}`,
-        userId: "4a9fe1e0-6512-444d-a639-25ca55ff4866",
-        tenantId: demoTenant.id,
-        plantId: demoPlant?.id || "PLT-01",
-        role: "admin",
-        email: `admin@${demoTenant.slug || "maintenx.com"}`,
-        isMasterAdmin: true,
-      };
-      return;
-    }
-  } catch (e: any) {
-    console.warn("authenticate default tenant fallback error:", e.message);
+  const assignedRoles = await db
+    .select({ id: roles.id, tenantId: roles.tenantId, code: roles.code })
+    .from(roles)
+    .innerJoin(userRoles, eq(userRoles.roleId, roles.id))
+    .where(eq(userRoles.userId, identity.id));
+  const [primaryRole] = identity.roleId
+    ? await db.select({ id: roles.id, tenantId: roles.tenantId, code: roles.code }).from(roles).where(eq(roles.id, identity.roleId)).limit(1)
+    : assignedRoles;
+  if (primaryRole && primaryRole.tenantId && primaryRole.tenantId !== tenantId) {
+    throw new UnauthorizedError("Assigned role is outside the authenticated organization", "ROLE_TENANT_MISMATCH");
   }
 
-  // 5. Fallback safe dummy context
-  let fallbackTenantId = "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
-  try {
-    const [t] = await db.select({ id: tenants.id }).from(tenants).limit(1);
-    if (t?.id) fallbackTenantId = t.id;
-  } catch (_) {}
+  const [tenant] = await db.select({ id: tenants.id, status: tenants.status }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  if (!tenant || tenant.status !== "ACTIVE") {
+    throw new UnauthorizedError("Authenticated organization is unavailable", "TENANT_INACTIVE");
+  }
 
-  (request as any).user = {
-    id: "admin-default",
-    userId: "4a9fe1e0-6512-444d-a639-25ca55ff4866",
-    tenantId: fallbackTenantId || headerTenantId || null,
-    plantId: "83c90534-4761-495c-b2bf-6a61de2260c4",
-    role: "admin",
-    email: "admin@maintenx.com",
-    isMasterAdmin: false,
-  };
+  const plantId = claims.plantId || identity.plantId;
+  if (plantId) {
+    const [plant] = await db
+      .select({ id: plants.id })
+      .from(plants)
+      .where(and(eq(plants.id, plantId), eq(plants.tenantId, tenantId)))
+      .limit(1);
+    if (!plant) throw new UnauthorizedError("Authenticated plant is outside the user's organization", "PLANT_MISMATCH");
+  }
+
+  // The signed role and permission claims are retained for compatibility with
+  // existing authorization flows. Privileged master access is sourced from
+  // the current database user record, not caller supplied headers.
+  claims.id = identity.id;
+  claims.userId = identity.id;
+  claims.tenantId = identity.tenantId;
+  claims.plantId = plantId;
+  claims.roleId = primaryRole?.id;
+  claims.role = primaryRole?.code || (identity.isMasterAdmin ? "master_admin" : "");
+  claims.isMasterAdmin = identity.isMasterAdmin;
 }
-

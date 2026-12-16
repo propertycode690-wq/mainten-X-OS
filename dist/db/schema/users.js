@@ -15,6 +15,8 @@ exports.users = (0, pg_core_1.pgTable)("users", {
     digitalSignaturePinHash: (0, pg_core_1.varchar)("digital_signature_pin_hash", { length: 255 }),
     isMasterAdmin: (0, pg_core_1.boolean)("is_master_admin").default(false).notNull(),
     department: (0, pg_core_1.varchar)("department", { length: 255 }),
+    plantLocation: (0, pg_core_1.varchar)("plant_location", { length: 255 }),
+    shift: (0, pg_core_1.varchar)("shift", { length: 100 }),
     status: (0, pg_core_1.varchar)("status", { length: 50 }).default("ACTIVE").notNull(),
     lastLoginAt: (0, pg_core_1.timestamp)("last_login_at"),
     createdAt: (0, pg_core_1.timestamp)("created_at").defaultNow().notNull(),
@@ -57,7 +59,7 @@ exports.userInvitations = (0, pg_core_1.pgTable)("user_invitations", {
     email: (0, pg_core_1.varchar)("email", { length: 255 }).notNull(),
     role: (0, pg_core_1.varchar)("role", { length: 255 }).notNull().default("Quality Analyst"),
     department: (0, pg_core_1.varchar)("department", { length: 255 }).default("Quality"),
-    invitedBy: (0, pg_core_1.varchar)("invited_by", { length: 255 }).default("Ronald Robinson"),
+    invitedBy: (0, pg_core_1.varchar)("invited_by", { length: 255 }).default("Sarah Jenkins"),
     sentDate: (0, pg_core_1.varchar)("sent_date", { length: 20 }).notNull(), // ISO date string YYYY-MM-DD
     status: (0, pg_core_1.varchar)("status", { length: 50 }).default("Pending").notNull(), // "Pending" | "Accepted" | "Revoked"
     createdAt: (0, pg_core_1.timestamp)("created_at").defaultNow().notNull(),

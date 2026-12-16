@@ -7,11 +7,11 @@ const pool = new Pool({
 async function seedMeatCompany1() {
   const client = await pool.connect();
   try {
-    console.log('🥩 Starting full migration & seed for [meat company 1]...');
+    console.log('🥩 Starting full migration & seed for [Demo Manufacturing Corp.]...');
     await client.query('BEGIN');
 
     // -------------------------------------------------------------
-    // 1. TENANT SETUP: Update to 'meat company 1'
+    // 1. TENANT SETUP: Update to 'Demo Manufacturing Corp.'
     // -------------------------------------------------------------
     let tenantId = '0f63be8b-52aa-4e6b-ab83-1d5477328262';
     const tenantCheck = await client.query('SELECT id FROM tenants WHERE id = $1', [tenantId]);
@@ -22,11 +22,11 @@ async function seedMeatCompany1() {
 
     await client.query(
       `UPDATE tenants 
-       SET name = 'meat company 1', slug = 'meat-company-1', updated_at = NOW() 
+       SET name = 'Demo Manufacturing Corp.', slug = 'meat-company-1', updated_at = NOW() 
        WHERE id = $1`,
       [tenantId]
     );
-    console.log(`✅ Tenant updated to 'meat company 1' (ID: ${tenantId})`);
+    console.log(`✅ Tenant updated to 'Demo Manufacturing Corp.' (ID: ${tenantId})`);
 
     // -------------------------------------------------------------
     // 2. PLANT SETUP: 'Plant 1 - Meat Processing & Smokehouse'
@@ -41,7 +41,7 @@ async function seedMeatCompany1() {
         `UPDATE plants 
          SET name = 'Plant 1 - Meat Processing & Smokehouse Facility', 
              code = 'PLT-MEAT-01', 
-             city = 'Oshawa', 
+             city = 'Demo City', 
              state = 'Ontario', 
              country = 'Canada',
              updated_at = NOW()
@@ -58,7 +58,7 @@ async function seedMeatCompany1() {
     } else {
       const newPlant = await client.query(
         `INSERT INTO plants (id, tenant_id, code, name, city, state, country)
-         VALUES (gen_random_uuid(), $1, 'PLT-MEAT-01', 'Plant 1 - Meat Processing & Smokehouse Facility', 'Oshawa', 'Ontario', 'Canada')
+         VALUES (gen_random_uuid(), $1, 'PLT-MEAT-01', 'Plant 1 - Meat Processing & Smokehouse Facility', 'Demo City', 'Ontario', 'Canada')
          RETURNING id`,
         [tenantId]
       );
@@ -244,7 +244,7 @@ async function seedMeatCompany1() {
         category: 'DEHYDRATOR',
         critical: 'CRITICAL_P1',
         model: 'DryMaster Aw-850',
-        mfg: 'Enviro-Pak',
+        mfg: 'ThermalBake',
         serial: 'DR-106-ENV',
         location: 'Dehydration Wing',
         lineId: lineDryId
@@ -414,7 +414,7 @@ async function seedMeatCompany1() {
       ) VALUES (
         gen_random_uuid(), $1, $2, 'BOM-BAC-82B', 'v2.1',
         'Formula #82B Smoked Bacon Brine & Cure Recipe', 10000, 'lbs',
-        98.2, true, 'ACTIVE', 'Approved', 'Stefan Crawford'
+        98.2, true, 'ACTIVE', 'Approved', 'Alex Morgan'
       ) RETURNING id`,
       [tenantId, skuMap['SKU-BAC-82B']]
     );
@@ -438,7 +438,7 @@ async function seedMeatCompany1() {
       ) VALUES (
         gen_random_uuid(), $1, $2, 'BOM-JRK-101', 'v1.4',
         'Original Canadian Beef Jerky Dehydration Recipe', 5000, 'lbs',
-        42.5, true, 'ACTIVE', 'Approved', 'Stefan Crawford'
+        42.5, true, 'ACTIVE', 'Approved', 'Alex Morgan'
       ) RETURNING id`,
       [tenantId, skuMap['SKU-JRK-101']]
     );
@@ -616,7 +616,7 @@ async function seedMeatCompany1() {
         JSON.stringify({
           batchNumber: 'BAT-MEAT-2026-01',
           productName: 'Hickory Smoked Bacon (Formula #82B)',
-          authorizer: 'Stefan Crawford (Director QA & Food Safety)',
+          authorizer: 'Alex Morgan (Director QA & Food Safety)',
           ccpResults: [
             { ccp: 'CCP-1 Smokehouse Thermal Lethality', standard: '≥ 57.8°C for 33 min', result: '58.2°C (34 min)', status: 'PASSED' },
             { ccp: 'CCP-4 Metal Detection', standard: 'Fe 1.5mm / Non-Fe 2.0mm / SS 2.5mm', result: 'Zero Detection / Rejection Optimal', status: 'PASSED' }
@@ -633,7 +633,7 @@ async function seedMeatCompany1() {
         uom, location_bin_id, mfg_date, expiry_date, status
       ) VALUES (
         gen_random_uuid(), $1, $2, $3, 'BAT-MEAT-2026-01', 'FINISHED_GOOD',
-        'meat company 1 (In-House)', 'LOT-BAC-82B-01', 8450.0, 8450.0, 0.0,
+        'Demo Manufacturing Corp. (In-House)', 'LOT-BAC-82B-01', 8450.0, 8450.0, 0.0,
         'lbs', $4, NOW() - INTERVAL '5 hours', NOW() + INTERVAL '120 days', 'RELEASED'
       )`,
       [tenantId, plantId, skuMap['SKU-BAC-82B'], coldBinId]
@@ -646,10 +646,10 @@ async function seedMeatCompany1() {
         tracking_number, status, dispatch_date, order_number, finished_goods,
         batch_lot, quantity, destination, trailer_no, seal_no, bol_number, tracking_milestones
       ) VALUES (
-        gen_random_uuid(), $1, $2, 'ORD-MEAT-901', 'Metro Supermarkets Logistics Center', 'Challenger Cold Logistics Reefer Lines',
+        gen_random_uuid(), $1, $2, 'ORD-MEAT-901', 'Horizon Supermarkets Logistics Center', 'Vanguard Cold Logistics Reefer Lines',
         'TRK-MEAT-8812', 'Dispatched', NOW() - INTERVAL '20 minutes', 'ORD-MEAT-901',
         'Hickory Smoked Bacon (Formula #82B)', 'BAT-MEAT-2026-01', '8,450 lbs (Cartons)',
-        'Metro Regional Cold Chain DC Bay 8, Mississauga, ON', 'TRL-COLD-4412', 'SL-MEAT-991', 'BOL-MEAT-901',
+        'Horizon Regional Cold Chain DC Bay 8, Demo City, ON', 'TRL-COLD-4412', 'SL-MEAT-991', 'BOL-MEAT-901',
         $3
       )`,
       [
@@ -658,7 +658,7 @@ async function seedMeatCompany1() {
           { event: 'Pick & Pallet Staging', time: '06:30 AM', tempC: 2.1, status: 'Completed' },
           { event: 'Pre-Trip Reefer Inspection (RC-9)', time: '07:15 AM', tempC: 1.8, status: 'Reefer Clean & Pre-cooled' },
           { event: 'Loading & Seal Verification', time: '07:45 AM', sealNo: 'SL-MEAT-991', status: 'Sealed' },
-          { event: 'Dispatched from Oshawa Facility', time: '08:15 AM', status: 'In Transit' }
+          { event: 'Dispatched from Demo City Facility', time: '08:15 AM', status: 'In Transit' }
         ])
       ]
     );
@@ -687,7 +687,7 @@ async function seedMeatCompany1() {
       (
         'MC-MEAT-SMK-01', $1, 'EQ-SMK-01', 'Commercial Smokehouse 1-3 (MPC 4)', $2,
         'PROCESSING', 'RUNNING', 380, 400, 10000, 8450, 0, '5.20', 30, '96.20',
-        'BAT-MEAT-2026-01', 'Stefan Crawford',
+        'BAT-MEAT-2026-01', 'Alex Morgan',
         '{"batchId": "BAT-MEAT-2026-01", "recipe": "Formula #82B Bacon", "coreTempC": 58.2, "targetCoreTempC": 57.8, "smokeLevel": "DENSE_HICKORY", "ccpStatus": "PASSED", "holdingTimeMin": 34}'::jsonb
       ),
       (
@@ -724,7 +724,7 @@ async function seedMeatCompany1() {
     `, [plantId]);
 
     await client.query('COMMIT');
-    console.log('🎉 [meat company 1] FULL SEEDING COMPLETED SUCCESSFULLY!');
+    console.log('🎉 [Demo Manufacturing Corp.] FULL SEEDING COMPLETED SUCCESSFULLY!');
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('❌ Seeding failed, rolled back:', error);

@@ -31,6 +31,8 @@ const ai_routes_js_1 = require("./modules/ai/ai.routes.js");
 const billing_routes_js_1 = require("./modules/billing/billing.routes.js");
 const iot_routes_js_1 = require("./modules/iot/iot.routes.js");
 const master_routes_js_1 = require("./modules/master/master.routes.js");
+const documents_routes_js_1 = require("./modules/documents/documents.routes.js");
+const demoRequests_js_1 = require("./modules/master/demoRequests.js");
 async function buildApp() {
     const app = (0, fastify_1.default)({
         logger: {
@@ -95,6 +97,11 @@ async function buildApp() {
         await app.register(billing_routes_js_1.billingRoutes, { prefix: `${prefix}/billing` });
         await app.register(iot_routes_js_1.iotRoutes, { prefix: `${prefix}/iot` });
         await app.register(master_routes_js_1.masterRoutes, { prefix: `${prefix}/master` });
+        await app.register(documents_routes_js_1.documentsRoutes, { prefix: `${prefix}/documents` });
+        app.post(`${prefix}/public/demo-requests`, async (request, reply) => {
+            const created = await (0, demoRequests_js_1.createDemoRequest)(request.body || {});
+            return reply.status(201).send({ success: true, data: created });
+        });
     }
     return app;
 }

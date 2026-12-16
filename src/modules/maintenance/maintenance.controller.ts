@@ -125,6 +125,17 @@ export class MaintenanceController {
     return reply.send(formatSuccess(data, "PM Schedule deleted successfully"));
   }
 
+  async getPMChecklistTemplates(request: FastifyRequest, reply: FastifyReply) {
+    const data = await maintenanceService.listPMChecklistTemplates(request.user.tenantId);
+    return reply.send(formatSuccess(data));
+  }
+
+  async createPMChecklistTemplate(request: FastifyRequest, reply: FastifyReply) {
+    const plantId = await resolvePlantId(request.user.tenantId, request.user.plantId);
+    const data = await maintenanceService.createPMChecklistTemplate(request.user.tenantId, plantId, request.body);
+    return reply.status(201).send(formatSuccess(data, "PM Checklist template created successfully"));
+  }
+
   async executePMChecklist(request: FastifyRequest, reply: FastifyReply) {
     const plantId = await resolvePlantId(request.user.tenantId, request.user.plantId);
     const data = await maintenanceService.executePMChecklist(request.user.tenantId, plantId, request.body);
@@ -178,6 +189,21 @@ export class MaintenanceController {
     const userId = (request.user as any)?.userId || (request.user as any)?.id;
     const data = await maintenanceService.updateProfile(request.user.tenantId, userId, request.body);
     return reply.send(formatSuccess(data, "Profile updated successfully"));
+  }
+
+  async getFailureCodes(request: FastifyRequest, reply: FastifyReply) {
+    const data = await maintenanceService.listFailureCodes(request.user.tenantId);
+    return reply.send(formatSuccess(data));
+  }
+
+  async createFailureCode(request: FastifyRequest, reply: FastifyReply) {
+    const data = await maintenanceService.createFailureCode(request.user.tenantId, request.body);
+    return reply.status(201).send(formatSuccess(data, "Failure code added to catalog"));
+  }
+
+  async deleteFailureCode(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const data = await maintenanceService.deleteFailureCode(request.user.tenantId, request.params.id);
+    return reply.send(formatSuccess(data, "Failure code deleted"));
   }
 
   async getSpareParts(request: FastifyRequest, reply: FastifyReply) {

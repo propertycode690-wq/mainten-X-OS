@@ -51,7 +51,7 @@ exports.boms = (0, pg_core_1.pgTable)("boms", {
     isDefault: (0, pg_core_1.boolean)("is_default").default(true).notNull(),
     status: (0, pg_core_1.varchar)("status", { length: 50 }).default("ACTIVE").notNull(),
     approvalStatus: (0, pg_core_1.varchar)("approval_status", { length: 50 }).default("Draft"),
-    createdBy: (0, pg_core_1.varchar)("created_by", { length: 100 }).default("Ronald Robinson"),
+    createdBy: (0, pg_core_1.varchar)("created_by", { length: 100 }).default("Sarah Jenkins"),
     createdAt: (0, pg_core_1.timestamp)("created_at").defaultNow().notNull(),
     updatedAt: (0, pg_core_1.timestamp)("updated_at").defaultNow().notNull(),
 });

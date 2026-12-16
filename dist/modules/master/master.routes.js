@@ -4,6 +4,7 @@ exports.masterRoutes = masterRoutes;
 const master_controller_js_1 = require("./master.controller.js");
 const authenticate_js_1 = require("../../middleware/authenticate.js");
 const authorize_js_1 = require("../../middleware/authorize.js");
+const demoRequests_js_1 = require("./demoRequests.js");
 async function masterRoutes(fastify) {
     // All master admin routes are protected by JWT authentication and role authorization
     fastify.addHook("preHandler", authenticate_js_1.authenticate);
@@ -59,4 +60,15 @@ async function masterRoutes(fastify) {
     // 12. Platform Settings
     fastify.get("/settings", master_controller_js_1.masterAdminController.getSettings.bind(master_controller_js_1.masterAdminController));
     fastify.put("/settings", master_controller_js_1.masterAdminController.updateSettings.bind(master_controller_js_1.masterAdminController));
+    // 13. Public Demo Requests (from Landing Page)
+    fastify.get("/demo-requests", async (_request, reply) => {
+        const items = await (0, demoRequests_js_1.listDemoRequests)();
+        return reply.send({ success: true, data: items });
+    });
+    fastify.patch("/demo-requests/:id/status", async (request, reply) => {
+        const { id } = request.params;
+        const { status } = request.body || {};
+        const updated = await (0, demoRequests_js_1.updateDemoRequestStatus)(id, status || "");
+        return reply.send({ success: true, data: updated });
+    });
 }

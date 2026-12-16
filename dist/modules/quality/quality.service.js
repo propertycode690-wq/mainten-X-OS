@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.qualityService = exports.QualityService = void 0;
 const database_js_1 = require("../../config/database.js");
+const notifyHandoff_js_1 = require("../../shared/utils/notifyHandoff.js");
 const quality_js_1 = require("../../db/schema/quality.js");
 const production_js_1 = require("../../db/schema/production.js");
 const drizzle_orm_1 = require("drizzle-orm");
@@ -10,6 +11,8 @@ const auth_service_js_1 = require("../auth/auth.service.js");
 const auditContext_js_1 = require("../../middleware/auditContext.js");
 const masterData_js_1 = require("../../db/schema/masterData.js");
 const warehouse_js_1 = require("../../db/schema/warehouse.js");
+const ci_js_1 = require("../../db/schema/ci.js");
+const maintenance_js_1 = require("../../db/schema/maintenance.js");
 const tenantContext_js_1 = require("../../shared/utils/tenantContext.js");
 let inMemoryAllergenAudits = [];
 let inMemoryLineReadiness = [];
@@ -28,6 +31,184 @@ let inMemoryProcessChecks = [];
 let inMemoryProductChecks = [];
 let inMemoryQualitySpecs = [];
 class QualityService {
+    // ─── Safe Cross-Module Flow Helpers ─────────────────────────────────────────
+    async pushQaAlert(tenantId, plantId, opts) {
+        try {
+            const code = `NTF-QA-${Date.now().toString().slice(-6)}`;
+            const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+            await database_js_1.db.insert(quality_js_1.qaNotifications).values({
+                tenantId: (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null,
+                plantId: (0, tenantContext_js_1.isValidUuid)(plantId || "") ? plantId : null,
+                notifCode: code,
+                title: opts.title.slice(0, 250),
+                msg: opts.msg,
+                timeStr,
+                path: opts.path,
+                type: opts.type || (opts.severity === "CRITICAL" ? "danger" : opts.severity === "WARNING" ? "warning" : "primary"),
+                badge: opts.badge || opts.severity || "INFO",
+                isRead: false,
+            });
+        }
+        catch (e) {
+            console.warn("pushQaAlert qaNotifications warning:", e.message);
+        }
+        try {
+            await (0, notifyHandoff_js_1.notifyHandoff)({
+                tenantId,
+                plantId,
+                title: opts.title,
+                message: opts.msg,
+                category: "QUALITY",
+                severity: opts.severity || "INFO",
+                targetRole: opts.targetRole || "QUALITY",
+                linkUrl: opts.linkUrl || opts.path,
+            });
+        }
+        catch (e) {
+            console.warn("pushQaAlert notifyHandoff warning:", e.message);
+        }
+    }
+    async appendQaAudit(tenantId, plantId, opts) {
+        try {
+            await database_js_1.db.insert(quality_js_1.qaAuditTrail).values({
+                tenantId: (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null,
+                plantId: (0, tenantContext_js_1.isValidUuid)(plantId || "") ? plantId : null,
+                eventCode: `AUD-${Math.floor(1000 + Math.random() * 9000)}`,
+                userName: opts.userName || "QA Officer",
+                actionText: opts.actionText,
+                entityType: opts.entityType,
+                entityId: opts.entityId || "N/A",
+                timestampStr: new Date().toISOString().replace("T", " ").substring(0, 19),
+                verified: true,
+                hashSha256: `sha256:${Math.random().toString(36).substring(2)}${Date.now().toString(36)}`,
+            });
+        }
+        catch (e) {
+            console.warn("appendQaAudit warning:", e.message);
+        }
+    }
+    async syncWarehouseHoldStatus(tenantId, plantId, opts) {
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId))
+            return;
+        const lotRef = (opts.lotNumber || "").trim();
+        const batchRef = (opts.batchNumber || "").trim();
+        // 1. Sync Warehouse Inventory Lots
+        try {
+            if (lotRef || batchRef) {
+                const lotCondition = lotRef && batchRef
+                    ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotRef), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, batchRef))
+                    : lotRef
+                        ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotRef)
+                        : (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, batchRef);
+                const matchedLots = await database_js_1.db
+                    .select()
+                    .from(warehouse_js_1.inventoryLots)
+                    .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId), lotCondition));
+                for (const lot of matchedLots) {
+                    const nextLotStatus = opts.holdStatus === "RELEASED" || opts.holdStatus === "DOWNGRADE"
+                        ? "RELEASED"
+                        : opts.holdStatus === "SCRAP"
+                            ? "REJECTED"
+                            : "QUARANTINED";
+                    const lotUpdate = { status: nextLotStatus, updatedAt: new Date() };
+                    if (opts.holdStatus === "SCRAP") {
+                        lotUpdate.currentQuantity = "0.0000";
+                    }
+                    await database_js_1.db.update(warehouse_js_1.inventoryLots).set(lotUpdate).where((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lot.id));
+                    if (opts.holdStatus === "SCRAP" && Number(lot.currentQuantity || 0) > 0) {
+                        await database_js_1.db.insert(warehouse_js_1.inventoryTransactions).values({
+                            tenantId,
+                            plantId: lot.plantId,
+                            lotId: lot.id,
+                            skuId: lot.skuId,
+                            type: "ADJUSTMENT",
+                            quantity: String(lot.currentQuantity),
+                            uom: lot.uom,
+                            previousQuantity: String(lot.currentQuantity),
+                            remainingQuantity: "0.0000",
+                            referenceType: "QA_SCRAP_DISPOSITION",
+                            referenceId: batchRef || lotRef || lot.lotNumber,
+                            notes: `QA Certified Scrap write-off: ${opts.reason || "Rejected by QA"}`,
+                        }).catch(() => null);
+                    }
+                }
+            }
+        }
+        catch (e) {
+            console.warn("syncWarehouseHoldStatus inventoryLots warning:", e.message);
+        }
+        // 2. Sync Warehouse Finished Goods
+        try {
+            if (batchRef || lotRef) {
+                const fgCondition = batchRef && lotRef
+                    ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.batchNumber, batchRef), (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, lotRef))
+                    : batchRef
+                        ? (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.batchNumber, batchRef)
+                        : (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, lotRef);
+                let nextQaStatus = "On Hold";
+                let nextShipStatus = "Hold - QA Quarantine";
+                if (opts.holdStatus === "RELEASED") {
+                    nextQaStatus = "QA Released";
+                    nextShipStatus = "Ready to Ship";
+                }
+                else if (opts.holdStatus === "SCRAP") {
+                    nextQaStatus = "Rejected / Scrapped";
+                    nextShipStatus = "Blocked - Scrapped";
+                }
+                else if (opts.holdStatus === "REWORK") {
+                    nextQaStatus = "Rework Required";
+                    nextShipStatus = "Hold - Rework";
+                }
+                else if (opts.holdStatus === "DOWNGRADE") {
+                    nextQaStatus = opts.targetGrade ? `Downgraded (${opts.targetGrade})` : "Downgraded";
+                    nextShipStatus = "Ready to Ship";
+                }
+                await database_js_1.db
+                    .update(warehouse_js_1.finishedGoods)
+                    .set({ qaStatus: nextQaStatus, shipmentStatus: nextShipStatus, updatedAt: new Date() })
+                    .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, tenantId), fgCondition));
+            }
+        }
+        catch (e) {
+            console.warn("syncWarehouseHoldStatus finishedGoods warning:", e.message);
+        }
+    }
+    async syncLineReadinessStage(tenantId, opts) {
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId))
+            return;
+        const client = await database_js_1.pool.connect();
+        try {
+            const updates = ["updated_at = NOW()", "last_inspection = 'Just now'"];
+            const params = [tenantId];
+            let idx = 2;
+            if (opts.safety) {
+                updates.push(`safety = $${idx++}`);
+                params.push(opts.safety);
+            }
+            if (opts.sanitation) {
+                updates.push(`sanitation = $${idx++}`);
+                params.push(opts.sanitation);
+            }
+            if (opts.sanitation === "BLOCKED" || opts.safety === "FAILED") {
+                updates.push(`status = 'NOT READY'`);
+            }
+            if (opts.lineName && opts.lineName.trim()) {
+                const cleanLine = opts.lineName.trim();
+                await client.query(`UPDATE public.line_readiness
+           SET ${updates.join(", ")}
+           WHERE tenant_id = $1 AND (LOWER(line) LIKE LOWER($${idx}) OR LOWER(line_code) LIKE LOWER($${idx}));`, [...params, `%${cleanLine.split(" ")[0].replace(/[()]/g, "")}%`]);
+            }
+            else {
+                await client.query(`UPDATE public.line_readiness SET ${updates.join(", ")} WHERE tenant_id = $1;`, params);
+            }
+        }
+        catch (e) {
+            console.warn("syncLineReadinessStage warning:", e.message);
+        }
+        finally {
+            client.release();
+        }
+    }
     // ——— Quality Dashboard Summary (Real DB Data) ——————————————————————————————
     async getQualitySummary(tenantId) {
         const client = await database_js_1.pool.connect();
@@ -233,7 +414,41 @@ class QualityService {
                 operator,
                 input.notes || ""
             ]);
-            return res.rows[0];
+            const createdCheck = res.rows[0];
+            // Auto-flow on CCP FAIL: Deviation + Quality Hold (if batch present) + QA/Supervisor Notification
+            if (status === "FAIL") {
+                const refLabel = batchNumber || lineName || input.ccpName || input.ccpCode || "Production Line";
+                const reasonMsg = `CCP Limit Breach on ${input.ccpName || input.ccpCode || "CCP"}: Actual ${actual}${input.uom ? " " + input.uom : ""} (Target ${input.targetValue ?? "—"})`;
+                try {
+                    const holdRes = batchNumber
+                        ? await this.createQualityHold(tenantId, plantId, {
+                            lotNumber: `LOT-${batchNumber}`,
+                            batchId: batchNumber,
+                            reason: reasonMsg,
+                            severity: "CRITICAL",
+                        }, userId).catch(() => null)
+                        : null;
+                    await this.reportDeviation(tenantId, plantId, {
+                        title: `CCP Failure: ${input.ccpName || input.ccpCode || "Critical Control Point"}`,
+                        description: `${reasonMsg}. Line: ${lineName || "N/A"}. Batch: ${batchNumber || "N/A"}.`,
+                        category: "CCP_BREACH",
+                        severity: "CRITICAL",
+                        holdId: holdRes?.holdId || "None",
+                    }, userId).catch(() => null);
+                    await this.pushQaAlert(tenantId, plantId, {
+                        title: `CCP Failure — ${input.ccpCode || "CCP"} (${refLabel})`,
+                        msg: reasonMsg,
+                        path: "/quality/checks/ccp",
+                        severity: "CRITICAL",
+                        targetRole: "SUPERVISOR",
+                        linkUrl: "/supervisor/holds",
+                    });
+                }
+                catch (err) {
+                    console.warn("CCP FAIL downstream auto-flow warning:", err.message);
+                }
+            }
+            return createdCheck;
         }
         finally {
             client.release();
@@ -622,6 +837,20 @@ class QualityService {
             newValues: { disposition: input.disposition, coaUrl },
             ipAddress,
         });
+        await this.appendQaAudit(tenantId, plantId, {
+            userName: userId || "QA Officer",
+            actionText: `QA Batch Release ${input.disposition || "RELEASED"} for Batch ${batch.batchNumber}`,
+            entityType: "RELEASE",
+            entityId: batch.batchNumber,
+        });
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `QA Release ${input.disposition} — ${batch.batchNumber}`,
+            msg: `Batch ${batch.batchNumber} disposition: ${input.disposition}. ${input.disposition === "RELEASED" ? "Finished goods ready for pick & dispatch." : "Review QA hold/disposition details."}`,
+            path: input.disposition === "RELEASED" ? "/quality/release/approved" : "/quality/release/blocked",
+            severity: input.disposition === "RELEASED" ? "INFO" : "CRITICAL",
+            targetRole: "WAREHOUSE",
+            linkUrl: input.disposition === "RELEASED" ? "/warehouse/inventory/finished-goods" : "/quality/release/blocked",
+        });
         return release;
     }
     async listQualityHolds(tenantId) {
@@ -684,7 +913,7 @@ class QualityService {
             tenantId: (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null,
             plantId: (0, tenantContext_js_1.isValidUuid)(plantId) ? plantId : null,
             holdId: holdId,
-            lotNumber: input.lotNumber || "LOT-ORD2511-01",
+            lotNumber: input.lotNumber || "",
             batch: input.batchId || "",
             batchId: resolvedBatchId,
             reason: input.reason,
@@ -695,6 +924,26 @@ class QualityService {
             date: new Date().toISOString().split("T")[0]
         })
             .returning();
+        await this.syncWarehouseHoldStatus(tenantId, plantId, {
+            lotNumber: hold.lotNumber,
+            batchNumber: hold.batch || "",
+            holdStatus: "HOLD",
+            reason: input.reason,
+        });
+        await this.appendQaAudit(tenantId, plantId, {
+            userName: resolvedHoldBy || "QA Officer",
+            actionText: `Placed Quarantine Hold ${hold.holdId || hold.id} on ${hold.batch || hold.lotNumber} (${input.reason})`,
+            entityType: "HOLD",
+            entityId: hold.holdId || hold.batch || hold.lotNumber,
+        });
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `Quality Hold Placed — ${hold.batch || hold.lotNumber}`,
+            msg: `${input.reason} (Severity: ${input.severity || "HIGH"}). Lot locked from Warehouse dispatch.`,
+            path: "/quality/events/holds",
+            severity: input.severity === "CRITICAL" ? "CRITICAL" : "WARNING",
+            targetRole: "WAREHOUSE",
+            linkUrl: "/warehouse/inventory/lots",
+        });
         return {
             ...hold,
             id: hold.holdId || hold.id,
@@ -938,6 +1187,28 @@ class QualityService {
             reportedBy: input.reportedBy || ""
         })
             .returning();
+        await this.appendQaAudit(tenantId, plantId, {
+            userName: input.reportedBy || userId || "QA Officer",
+            actionText: `Created NCR ${record.ncrNumber} for ${record.part} (${record.disposition})`,
+            entityType: "NCR",
+            entityId: record.ncrNumber,
+        });
+        if (record.part && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            const lotMatch = String(record.part).match(/\(([^)]+)\)/)?.[1] || String(record.part);
+            await this.syncWarehouseHoldStatus(tenantId, plantId, {
+                lotNumber: lotMatch,
+                holdStatus: "HOLD",
+                reason: record.reason,
+            });
+        }
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `Non-Conformance Report — ${record.ncrNumber}`,
+            msg: `${record.part}: ${record.reason} (Disposition: ${record.disposition})`,
+            path: "/quality/events/nonconformance",
+            severity: record.severity === "CRITICAL" ? "CRITICAL" : "WARNING",
+            targetRole: "WAREHOUSE",
+            linkUrl: "/warehouse/receiving/incoming",
+        });
         return {
             id: record.ncrNumber,
             ncrNumber: record.ncrNumber,
@@ -964,6 +1235,25 @@ class QualityService {
         })
             .where((0, drizzle_orm_1.eq)(quality_js_1.ncrs.ncrNumber, ncrIdentifier))
             .returning();
+        if (updated?.part && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            const lotMatch = String(updated.part).match(/\(([^)]+)\)/)?.[1] || String(updated.part);
+            const mappedHoldStatus = nextDisposition === "RELEASE_CONDITIONAL"
+                ? "RELEASED"
+                : nextDisposition.includes("SCRAP") || nextDisposition.includes("REJECT")
+                    ? "SCRAP"
+                    : "HOLD";
+            await this.syncWarehouseHoldStatus(tenantId, plantId, {
+                lotNumber: lotMatch,
+                holdStatus: mappedHoldStatus,
+                reason: updated.reason,
+            });
+        }
+        await this.appendQaAudit(tenantId, plantId, {
+            userName: userId || "QA Officer",
+            actionText: `Reviewed NCR ${ncrIdentifier}: ${nextStatus} (${nextDisposition})`,
+            entityType: "NCR",
+            entityId: String(ncrIdentifier),
+        });
         return {
             success: true,
             id: updated ? updated.ncrNumber : ncrIdentifier,
@@ -977,25 +1267,44 @@ class QualityService {
         const holdIdentifier = input.holdId || input.id;
         const isRelease = input.action === "RELEASE";
         const nextStatus = isRelease ? "RELEASED" : input.action === "REWORK" ? "REWORK_SCHEDULED" : "UNDER_REVIEW";
+        let updatedHold = null;
         if ((0, tenantContext_js_1.isValidUuid)(holdIdentifier)) {
-            await database_js_1.db.update(quality_js_1.qualityHolds)
+            const [u] = await database_js_1.db.update(quality_js_1.qualityHolds)
                 .set({
                 status: nextStatus,
                 notes: input.notes || "Reviewed by QA Lead",
                 releasedAt: isRelease ? new Date() : undefined,
                 updatedAt: new Date()
             })
-                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.id, holdIdentifier));
+                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.id, holdIdentifier))
+                .returning();
+            updatedHold = u;
         }
         else {
-            await database_js_1.db.update(quality_js_1.qualityHolds)
+            const [u] = await database_js_1.db.update(quality_js_1.qualityHolds)
                 .set({
                 status: nextStatus,
                 notes: input.notes || "Reviewed by QA Lead",
                 releasedAt: isRelease ? new Date() : undefined,
                 updatedAt: new Date()
             })
-                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.holdId, holdIdentifier));
+                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.holdId, holdIdentifier))
+                .returning();
+            updatedHold = u;
+        }
+        if (updatedHold) {
+            await this.syncWarehouseHoldStatus(tenantId, plantId, {
+                lotNumber: updatedHold.lotNumber,
+                batchNumber: updatedHold.batch || "",
+                holdStatus: isRelease ? "RELEASED" : input.action === "REWORK" ? "REWORK" : "HOLD",
+                reason: updatedHold.reason,
+            });
+            await this.appendQaAudit(tenantId, plantId, {
+                userName: userId || "QA Lead",
+                actionText: `Reviewed Quality Hold ${holdIdentifier}: ${nextStatus}`,
+                entityType: isRelease ? "RELEASE" : "HOLD",
+                entityId: String(updatedHold.batch || updatedHold.lotNumber || holdIdentifier),
+            });
         }
         return {
             success: true,
@@ -1008,15 +1317,41 @@ class QualityService {
     }
     async releaseQualityHold(tenantId, plantId, input, userId) {
         const holdIdentifier = input.holdId || input.id;
+        let releasedHold = null;
         if ((0, tenantContext_js_1.isValidUuid)(holdIdentifier)) {
-            await database_js_1.db.update(quality_js_1.qualityHolds)
+            const [u] = await database_js_1.db.update(quality_js_1.qualityHolds)
                 .set({ status: "RELEASED", releasedAt: new Date(), updatedAt: new Date() })
-                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.id, holdIdentifier));
+                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.id, holdIdentifier))
+                .returning();
+            releasedHold = u;
         }
         else {
-            await database_js_1.db.update(quality_js_1.qualityHolds)
+            const [u] = await database_js_1.db.update(quality_js_1.qualityHolds)
                 .set({ status: "RELEASED", releasedAt: new Date(), updatedAt: new Date() })
-                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.holdId, holdIdentifier));
+                .where((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.holdId, holdIdentifier))
+                .returning();
+            releasedHold = u;
+        }
+        if (releasedHold) {
+            await this.syncWarehouseHoldStatus(tenantId, plantId, {
+                lotNumber: releasedHold.lotNumber,
+                batchNumber: releasedHold.batch || "",
+                holdStatus: "RELEASED",
+            });
+            await this.appendQaAudit(tenantId, plantId, {
+                userName: userId || "QA Lead",
+                actionText: `Released Quality Hold ${holdIdentifier} (${releasedHold.batch || releasedHold.lotNumber})`,
+                entityType: "RELEASE",
+                entityId: String(releasedHold.batch || releasedHold.lotNumber || holdIdentifier),
+            });
+            await this.pushQaAlert(tenantId, plantId, {
+                title: `Quality Hold Released — ${releasedHold.batch || releasedHold.lotNumber}`,
+                msg: `Hold ${holdIdentifier} released by QA. Inventory unlocked for Warehouse use/dispatch.`,
+                path: "/quality/events/holds",
+                severity: "INFO",
+                targetRole: "WAREHOUSE",
+                linkUrl: "/warehouse/inventory/lots",
+            });
         }
         return {
             success: true,
@@ -1145,6 +1480,25 @@ class QualityService {
             notes: `Pre-Op clearance completed by ${input.officer || 'QA Officer'}. Batch: ${input.batchRun || 'Scheduled'}`,
         })
             .returning();
+        await this.syncLineReadinessStage(tenantId, {
+            lineName: input.line,
+            safety: "PASSED",
+            sanitation: "PASSED",
+        });
+        await this.appendQaAudit(tenantId, plantId, {
+            userName: input.officer || userId || "QA Officer",
+            actionText: `Cleared Pre-Op Startup Checklist for ${input.line || "Production Line"}`,
+            entityType: "PREOP",
+            entityId: String(input.line || input.batchRun || "Line"),
+        });
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `Pre-Op Approved — ${input.line || "Line"}`,
+            msg: `Pre-Op startup checklist passed and cleared by ${input.officer || "QA Officer"}.`,
+            path: "/quality/sanitation/readiness",
+            severity: "INFO",
+            targetRole: "SUPERVISOR",
+            linkUrl: "/supervisor/dept-schedule",
+        });
         return {
             success: true,
             message: "Pre-Op Checklist successfully cleared and logged to compliance vault.",
@@ -1177,6 +1531,15 @@ class QualityService {
             notes: `CIP Sanitation cycle completed and verified by ${input.operator || 'QA Lead'}. Protocol: ${input.protocol || '5-Step CIP'}`,
         })
             .returning();
+        await this.syncLineReadinessStage(tenantId, {
+            sanitation: "PASSED",
+        });
+        await this.appendQaAudit(tenantId, plantId, {
+            userName: input.operator || userId || "QA Lead",
+            actionText: `Completed CIP Sanitation Cycle (${input.loop || "CIP Loop"})`,
+            entityType: "SANITATION",
+            entityId: String(input.loop || "CIP-LOOP"),
+        });
         return {
             success: true,
             message: "CIP Sanitation verification logs submitted and verified.",
@@ -1226,6 +1589,10 @@ class QualityService {
             client.release();
         }
         const updated = await this.listAllergenAudits(tenantId);
+        const stillPending = updated.some((a) => a.status === "PENDING AUDIT");
+        if (!stillPending) {
+            await this.syncLineReadinessStage(tenantId, { sanitation: "PASSED" });
+        }
         return {
             success: true,
             auditId: input.auditId,
@@ -1252,6 +1619,7 @@ class QualityService {
         finally {
             client.release();
         }
+        await this.syncLineReadinessStage(tenantId, { sanitation: "PASSED" });
         const updated = await this.listAllergenAudits(tenantId);
         return {
             success: true,
@@ -1287,6 +1655,16 @@ class QualityService {
                 input.auditor || '',
                 'Today, ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             ]);
+            await this.syncLineReadinessStage(tenantId, {
+                lineName: input.line,
+                sanitation: "BLOCKED",
+            });
+            await this.pushQaAlert(tenantId, plantId, {
+                title: `Allergen Verification Pending — ${input.name}`,
+                msg: `Pending allergen swab clearance for ${input.line || "line"} (${input.targetAllergen || "Allergen"}). Line readiness paused until cleared.`,
+                path: "/quality/sanitation/allergen",
+                severity: "WARNING",
+            });
             return { success: true, item: rows[0], message: "Allergen verification audit created in database." };
         }
         finally {
@@ -1341,6 +1719,23 @@ class QualityService {
         const newStatus = input.status === "READY" ? "NOT READY" : "READY";
         const client = await database_js_1.pool.connect();
         try {
+            // Safety gate: cannot authorize line READY if explicit Pre-Op failure or pending Allergen audit exists
+            if (newStatus === "READY" && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
+                const failedPreOp = await client.query(`SELECT id FROM public.preop_checks WHERE tenant_id = $1 AND passed = false LIMIT 1;`, [tenantId]);
+                const pendingAllergen = await client.query(`SELECT id FROM public.allergen_audits WHERE tenant_id = $1 AND status = 'PENDING AUDIT' LIMIT 1;`, [tenantId]);
+                if (failedPreOp.rows.length > 0 || pendingAllergen.rows.length > 0) {
+                    const reason = failedPreOp.rows.length > 0
+                        ? "Cannot mark line READY: unresolved Pre-Op checkpoint failure exists."
+                        : "Cannot mark line READY: pending Allergen Swab audit must be cleared first.";
+                    const refreshed = await this.listLineReadiness(tenantId);
+                    return {
+                        success: false,
+                        blocked: true,
+                        message: reason,
+                        data: refreshed,
+                    };
+                }
+            }
             const safety = newStatus === "READY" ? "PASSED" : "PENDING";
             const mechanical = newStatus === "READY" ? "PASSED" : "PENDING";
             const sanitation = newStatus === "READY" ? "PASSED" : "PENDING";
@@ -1381,6 +1776,22 @@ class QualityService {
     async authorizeAllLines(tenantId, plantId, userId) {
         const client = await database_js_1.pool.connect();
         try {
+            if ((0, tenantContext_js_1.isValidUuid)(tenantId)) {
+                const failedPreOp = await client.query(`SELECT id FROM public.preop_checks WHERE tenant_id = $1 AND passed = false LIMIT 1;`, [tenantId]);
+                const pendingAllergen = await client.query(`SELECT id FROM public.allergen_audits WHERE tenant_id = $1 AND status = 'PENDING AUDIT' LIMIT 1;`, [tenantId]);
+                if (failedPreOp.rows.length > 0 || pendingAllergen.rows.length > 0) {
+                    const reason = failedPreOp.rows.length > 0
+                        ? "Cannot authorize all lines: resolve failed Pre-Op checkpoints first."
+                        : "Cannot authorize all lines: clear pending Allergen audits first.";
+                    const refreshed = await this.listLineReadiness(tenantId);
+                    return {
+                        success: false,
+                        blocked: true,
+                        message: reason,
+                        data: refreshed,
+                    };
+                }
+            }
             await client.query(`UPDATE public.line_readiness 
          SET status = 'READY', safety = 'PASSED', sanitation = 'PASSED', mechanical = 'PASSED', last_inspection = 'Just now', updated_at = NOW() 
          WHERE tenant_id = $1;`, [tenantId]);
@@ -1483,6 +1894,13 @@ class QualityService {
            VALUES ($1, TRUE, 'VERIFIED', $2, $3, $4, $5, $6);`, [tenantId, notes, verifiedBy, now, atpResult, loop]);
             }
             const refreshed = await this.getCleaningVerification(tenantId);
+            await this.syncLineReadinessStage(tenantId, { sanitation: "PASSED" });
+            await this.appendQaAudit(tenantId, plantId, {
+                userName: verifiedBy || "QA Officer",
+                actionText: `Signed Off Cleaning & ATP Swab Verification (${loop})`,
+                entityType: "CLEANING_VERIFICATION",
+                entityId: String(loop),
+            });
             return {
                 success: true,
                 message: "CIP cleanup verification signed off by Quality QA in database.",
@@ -1549,6 +1967,16 @@ class QualityService {
                 input.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
             ]);
             const refreshed = await this.listProcessChecks(tenantId);
+            if ((input.status || "OK") === "WARNING") {
+                await this.pushQaAlert(tenantId, plantId, {
+                    title: `In-Process Warning — ${input.name || input.parameter || "Process Parameter"}`,
+                    msg: `Actual ${input.actual || "—"} out of target ${input.target || "—"} on ${input.line || "Line"}.`,
+                    path: "/quality/checks/process",
+                    severity: "WARNING",
+                    targetRole: "PRODUCTION",
+                    linkUrl: "/production",
+                });
+            }
             return {
                 success: true,
                 data: refreshed,
@@ -1572,6 +2000,16 @@ class QualityService {
         WHERE (id = $3 OR name = $4) AND (tenant_id = $5 OR tenant_id IS NULL);
       `, [newStatus, timestamp, checkId || -1, input.name || "", tenantId]);
             const refreshed = await this.listProcessChecks(tenantId);
+            if (newStatus === "WARNING") {
+                await this.pushQaAlert(tenantId, plantId, {
+                    title: `Process Parameter Warning — ${input.name || "Parameter"}`,
+                    msg: `${input.name || "In-Process check"} flagged as WARNING at ${timestamp}.`,
+                    path: "/quality/checks/process",
+                    severity: "WARNING",
+                    targetRole: "PRODUCTION",
+                    linkUrl: "/production",
+                });
+            }
             return {
                 success: true,
                 data: refreshed,
@@ -1635,9 +2073,9 @@ class QualityService {
             }
         }
         catch (err) {
-            console.warn("DB listProductChecks error, falling back:", err);
+            console.warn("DB listProductChecks error:", err);
         }
-        return inMemoryProductChecks;
+        return [];
     }
     async recordProductCheck(tenantId, plantId, input, userId) {
         try {
@@ -1731,6 +2169,37 @@ class QualityService {
                 status: savedRecord.status,
                 time: savedRecord.checkedAt ? new Date(savedRecord.checkedAt).toISOString() : new Date().toISOString()
             };
+            if (checkItem.status === "FAIL") {
+                const failReason = `Product Assay FAIL (${checkItem.type}): Measured ${checkItem.actual} vs Target ${checkItem.target}`;
+                try {
+                    const holdRes = checkItem.batch
+                        ? await this.createQualityHold(tenantId, plantId, {
+                            lotNumber: `LOT-${checkItem.batch}`,
+                            batchId: checkItem.batch,
+                            reason: failReason,
+                            severity: "HIGH",
+                        }, userId).catch(() => null)
+                        : null;
+                    await this.reportDeviation(tenantId, plantId, {
+                        title: `Product Check Failed: ${checkItem.type}`,
+                        description: `${failReason}. Batch: ${checkItem.batch || "N/A"}, Line: ${checkItem.line || "N/A"}.`,
+                        category: "PRODUCT_QUALITY_FAIL",
+                        severity: "MAJOR",
+                        holdId: holdRes?.holdId || "None",
+                    }, userId).catch(() => null);
+                    await this.pushQaAlert(tenantId, plantId, {
+                        title: `Product Assay Failed — ${checkItem.batch || checkItem.type}`,
+                        msg: failReason,
+                        path: "/quality/checks/product",
+                        severity: "CRITICAL",
+                        targetRole: "SUPERVISOR",
+                        linkUrl: "/supervisor/holds",
+                    });
+                }
+                catch (err) {
+                    console.warn("Product check FAIL auto-flow warning:", err.message);
+                }
+            }
             return {
                 success: true,
                 check: checkItem,
@@ -1739,30 +2208,12 @@ class QualityService {
             };
         }
         catch (err) {
-            console.warn("DB recordProductCheck error, using in-memory fallback:", err);
-            const existingIdx = inMemoryProductChecks.findIndex(c => c.id === input.id);
-            const checkItem = {
-                id: input.id || `CHK-${Math.floor(1000 + Math.random() * 9000)}`,
-                type: input.type || (existingIdx >= 0 ? inMemoryProductChecks[existingIdx].type : "In-Line Product Quality Check"),
-                batch: input.batch || (existingIdx >= 0 ? inMemoryProductChecks[existingIdx].batch : "BAT-2026-0891"),
-                sku: input.sku || (existingIdx >= 0 ? inMemoryProductChecks[existingIdx].sku : "Finished Product"),
-                line: input.line || (existingIdx >= 0 ? inMemoryProductChecks[existingIdx].line : "Line 1"),
-                target: input.target || (existingIdx >= 0 ? inMemoryProductChecks[existingIdx].target : "Spec Range"),
-                actual: input.actual || (existingIdx >= 0 ? inMemoryProductChecks[existingIdx].actual : "Verified"),
-                status: input.status || "PASS",
-                time: new Date().toISOString()
-            };
-            if (existingIdx >= 0) {
-                inMemoryProductChecks[existingIdx] = { ...inMemoryProductChecks[existingIdx], ...checkItem };
-            }
-            else {
-                inMemoryProductChecks = [checkItem, ...inMemoryProductChecks];
-            }
+            console.warn("DB recordProductCheck error:", err);
             return {
-                success: true,
-                check: checkItem,
-                data: inMemoryProductChecks,
-                message: `Quality Check recorded (${checkItem.status})`
+                success: false,
+                check: null,
+                data: [],
+                message: `Failed to record Quality Check: ${err?.message || "Database error"}`
             };
         }
     }
@@ -1807,20 +2258,54 @@ class QualityService {
         const client = await database_js_1.pool.connect();
         try {
             const res = await client.query(`
-        SELECT 
-          id, 
-          parameter, 
-          range, 
-          sku, 
-          ccp, 
-          uom, 
-          min, 
-          max, 
-          status, 
-          criticality
-        FROM public.quality_specs
-        WHERE tenant_id = $1
-        ORDER BY created_at ASC, id ASC;
+        SELECT * FROM (
+          SELECT 
+            qs.id, 
+            COALESCE(NULLIF(qs.parameter, ''), qs.parameter_name, qs.specification_title) AS parameter, 
+            COALESCE(
+              NULLIF(qs.range, ''),
+              CASE
+                WHEN qs.min_tolerance IS NOT NULL AND qs.max_tolerance IS NOT NULL
+                  THEN qs.min_tolerance::text || ' - ' || qs.max_tolerance::text || COALESCE(' ' || NULLIF(qs.uom, ''), '')
+                WHEN qs.target_value IS NOT NULL
+                  THEN qs.target_value::text || COALESCE(' ' || NULLIF(qs.uom, ''), '')
+                WHEN NULLIF(qs.min, '') IS NOT NULL AND NULLIF(qs.max, '') IS NOT NULL
+                  THEN qs.min || ' - ' || qs.max || COALESCE(' ' || NULLIF(qs.uom, ''), '')
+                WHEN NULLIF(qs.critical_limit, '') IS NOT NULL
+                  THEN qs.critical_limit
+                ELSE NULL
+              END
+            ) AS range, 
+            COALESCE(
+              NULLIF(qs.sku, ''),
+              CASE
+                WHEN s.name IS NOT NULL THEN s.name || COALESCE(' (' || NULLIF(s.sku_code, '') || ')', '')
+                WHEN NULLIF(qs.sku_name, '') IS NOT NULL THEN qs.sku_name
+                ELSE NULL
+              END
+            ) AS sku, 
+            COALESCE(
+              NULLIF(qs.ccp, ''),
+              CASE
+                WHEN qs.is_ccp = true OR qs.criticality ILIKE '%CCP%' OR qs.criticality ILIKE '%CRITICAL%'
+                  THEN 'Yes (CCP)'
+                ELSE 'No'
+              END
+            ) AS ccp, 
+            qs.uom, 
+            COALESCE(NULLIF(qs.min, ''), qs.min_tolerance::text) AS min, 
+            COALESCE(NULLIF(qs.max, ''), qs.max_tolerance::text) AS max, 
+            qs.status, 
+            qs.criticality,
+            qs.created_at
+          FROM public.quality_specs qs
+          LEFT JOIN public.skus s ON s.id = qs.sku_id
+          WHERE qs.tenant_id = $1
+        ) specs
+        WHERE specs.parameter IS NOT NULL
+          AND specs.range IS NOT NULL
+          AND specs.sku IS NOT NULL
+        ORDER BY specs.created_at ASC, specs.id ASC;
       `, [tenantId]);
             return res.rows;
         }
@@ -2205,6 +2690,58 @@ class QualityService {
         catch (e) {
             console.warn("Insert qaAuditTrail error:", e.message);
         }
+        // 4. Sync Warehouse Lots/Finished Goods, Production Batches, CI Loss & Cross-Module Notifications
+        const warehouseHoldState = action === "RELEASE"
+            ? "RELEASED"
+            : action === "SCRAP"
+                ? "SCRAP"
+                : action === "DOWNGRADE"
+                    ? "DOWNGRADE"
+                    : "REWORK";
+        await this.syncWarehouseHoldStatus(tenantId, plantId, {
+            lotNumber: input.lotNumber || "",
+            batchNumber: batchId,
+            holdStatus: warehouseHoldState,
+            reason: input.instruction || input.notes || `QA Disposition: ${action}`,
+            targetGrade: input.targetGrade,
+        });
+        if (batchId && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            const nextBatchStatus = action === "RELEASE"
+                ? "Released"
+                : action === "SCRAP"
+                    ? "Rejected"
+                    : action === "REWORK"
+                        ? "Rework"
+                        : "Downgraded";
+            await database_js_1.db
+                .update(production_js_1.batches)
+                .set({ status: nextBatchStatus, updatedAt: new Date() })
+                .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId), (0, drizzle_orm_1.eq)(production_js_1.batches.batchNumber, batchId)))
+                .catch(() => null);
+        }
+        if (action === "SCRAP") {
+            await database_js_1.db.insert(ci_js_1.ciLosses).values({
+                id: `LOSS-QA-${Date.now().toString().slice(-6)}`,
+                category: "Scrap / Rework Loss",
+                plantId: (0, tenantContext_js_1.isValidUuid)(plantId) ? plantId : "PLT-01",
+                lineId: "QA-DISPOSITION",
+                assetId: batchId || holdId || "BATCH",
+                eventName: `QA Scrap Disposition: ${batchId || holdId}`,
+                stage: "PACKAGING",
+                unitsLost: Number(input.unitsLost || 0),
+                financialImpactUSD: String(input.financialImpactUSD || "0.00"),
+                trend: "Tracked",
+                date: new Date().toISOString().split("T")[0],
+            }).catch(() => null);
+        }
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `Disposition Authorized (${action}) — ${batchId || holdId}`,
+            msg: `Batch ${batchId || holdId} disposition recorded as ${nextHoldStatus}.`,
+            path: action === "RELEASE" ? "/quality/release/approved" : "/quality/disposition/release",
+            severity: action === "SCRAP" ? "CRITICAL" : "INFO",
+            targetRole: action === "REWORK" ? "PRODUCTION" : "WAREHOUSE",
+            linkUrl: action === "REWORK" ? "/production" : "/warehouse/inventory/lots",
+        });
         return {
             success: true,
             holdId,
@@ -2280,6 +2817,27 @@ class QualityService {
         catch (e) {
             console.warn("Insert qaAuditTrail rework error:", e.message);
         }
+        await this.syncWarehouseHoldStatus(tenantId, plantId, {
+            lotNumber: input.lotNumber || "",
+            batchNumber: batchId,
+            holdStatus: "REWORK",
+            reason: instruction,
+        });
+        if (batchId && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            await database_js_1.db
+                .update(production_js_1.batches)
+                .set({ status: "Rework", updatedAt: new Date() })
+                .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId), (0, drizzle_orm_1.eq)(production_js_1.batches.batchNumber, batchId)))
+                .catch(() => null);
+        }
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `Rework Authorized — ${batchId}`,
+            msg: `Rework protocol ${protocol}: ${instruction}`,
+            path: "/quality/disposition/rework",
+            severity: "WARNING",
+            targetRole: "PRODUCTION",
+            linkUrl: "/supervisor/recovery",
+        });
         return {
             success: true,
             batch: batchId,
@@ -2344,6 +2902,40 @@ class QualityService {
         catch (e) {
             console.warn("Insert qaAuditTrail scrap error:", e.message);
         }
+        await this.syncWarehouseHoldStatus(tenantId, plantId, {
+            lotNumber: input.lotNumber || "",
+            batchNumber: batchId,
+            holdStatus: "SCRAP",
+            reason,
+        });
+        if (batchId && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            await database_js_1.db
+                .update(production_js_1.batches)
+                .set({ status: "Rejected", updatedAt: new Date() })
+                .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId), (0, drizzle_orm_1.eq)(production_js_1.batches.batchNumber, batchId)))
+                .catch(() => null);
+        }
+        await database_js_1.db.insert(ci_js_1.ciLosses).values({
+            id: `LOSS-QA-${Date.now().toString().slice(-6)}`,
+            category: "Scrap / Rework Loss",
+            plantId: (0, tenantContext_js_1.isValidUuid)(plantId) ? plantId : "PLT-01",
+            lineId: "QA-REJECT",
+            assetId: batchId || "BATCH",
+            eventName: `QA Reject / Certified Scrap: ${batchId}`,
+            stage: "PACKAGING",
+            unitsLost: Number(input.unitsLost || 0),
+            financialImpactUSD: String(input.financialImpactUSD || "0.00"),
+            trend: "Critical",
+            date: new Date().toISOString().split("T")[0],
+        }).catch(() => null);
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `Batch Rejected & Scrapped — ${batchId}`,
+            msg: `Controlled destruction (${protocol}): ${reason}`,
+            path: "/quality/disposition/reject",
+            severity: "CRITICAL",
+            targetRole: "WAREHOUSE",
+            linkUrl: "/warehouse/inventory/lots",
+        });
         return {
             success: true,
             batch: batchId,
@@ -2406,6 +2998,21 @@ class QualityService {
         catch (e) {
             console.warn("Insert qaAuditTrail downgrade error:", e.message);
         }
+        await this.syncWarehouseHoldStatus(tenantId, plantId, {
+            lotNumber: input.lotNumber || "",
+            batchNumber: batchId,
+            holdStatus: "DOWNGRADE",
+            targetGrade,
+            reason: notes,
+        });
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `Batch Downgraded — ${batchId}`,
+            msg: `Re-classified to "${targetGrade}". ${notes}`,
+            path: "/quality/disposition/downgrade",
+            severity: "WARNING",
+            targetRole: "WAREHOUSE",
+            linkUrl: "/warehouse/inventory/finished-goods",
+        });
         return {
             success: true,
             batch: batchId,
@@ -2496,6 +3103,81 @@ class QualityService {
         catch (e) {
             console.warn("Insert audit trail for CAPA error:", e.message);
         }
+        // Sync CAPA into Continuous Improvement (ci_capa_actions)
+        try {
+            await database_js_1.db.insert(ci_js_1.ciCapaActions).values({
+                id: capaNumber,
+                rcaId: invId || null,
+                description: `[QA CAPA] ${rootCause} — Corrective: ${correctiveAction} | Preventive: ${preventiveAction}`,
+                actionType: "Corrective",
+                owner: userId || "QA Lead",
+                dueDate: targetDate,
+                priority: "High",
+                stage: "PACKAGING",
+                status: "Open",
+            });
+        }
+        catch (e) {
+            console.warn("Sync ciCapaActions warning:", e.message);
+        }
+        // If linked investigation is MECHANICAL / EQUIPMENT / CALIBRATION, alert Maintenance & create Work Order if an asset exists
+        try {
+            let invCategory = "MECHANICAL";
+            if (invId) {
+                const [inv] = await database_js_1.db
+                    .select()
+                    .from(quality_js_1.qualityInvestigations)
+                    .where((0, drizzle_orm_1.eq)(quality_js_1.qualityInvestigations.invNumber, invId))
+                    .limit(1);
+                if (inv?.rootCauseCategory)
+                    invCategory = inv.rootCauseCategory.toUpperCase();
+            }
+            if (invCategory.includes("MECH") || invCategory.includes("EQUIP") || invCategory.includes("CALIB")) {
+                let createdWoNumber = "";
+                if ((0, tenantContext_js_1.isValidUuid)(tenantId) && (0, tenantContext_js_1.isValidUuid)(plantId)) {
+                    const [asset] = await database_js_1.db
+                        .select()
+                        .from(masterData_js_1.assets)
+                        .where((0, drizzle_orm_1.eq)(masterData_js_1.assets.tenantId, tenantId))
+                        .limit(1);
+                    if (asset) {
+                        createdWoNumber = `WO-QA-${Date.now().toString().slice(-6)}`;
+                        await database_js_1.db.insert(maintenance_js_1.workOrders).values({
+                            tenantId,
+                            plantId,
+                            woNumber: createdWoNumber,
+                            assetId: asset.id,
+                            title: `QA CAPA Follow-Up (${capaNumber}): ${rootCause.slice(0, 120)}`,
+                            description: `Corrective Action: ${correctiveAction}\nPreventive Action: ${preventiveAction}\nLinked Investigation: ${invId || "N/A"}`,
+                            type: invCategory.includes("CALIB") ? "CALIBRATION" : "CORRECTIVE",
+                            priority: "HIGH",
+                            status: "OPEN",
+                        }).catch(() => null);
+                    }
+                }
+                await (0, notifyHandoff_js_1.notifyHandoff)({
+                    tenantId,
+                    plantId,
+                    title: `Maintenance Action Required — ${capaNumber}${createdWoNumber ? ` (${createdWoNumber})` : ""}`,
+                    message: `QA CAPA linked to ${invCategory} root cause: ${correctiveAction}`,
+                    category: "MAINTENANCE",
+                    severity: "WARNING",
+                    targetRole: "MAINTENANCE",
+                    linkUrl: "/maintenance/work-orders",
+                });
+            }
+        }
+        catch (e) {
+            console.warn("Maintenance CAPA handoff warning:", e.message);
+        }
+        await this.pushQaAlert(tenantId, plantId, {
+            title: `RCA & CAPA Created — ${capaNumber}`,
+            msg: `Linked to ${invId || "investigation"}. Root cause: ${rootCause}`,
+            path: "/quality/rca-capa",
+            severity: "INFO",
+            targetRole: "CI",
+            linkUrl: "/ci/capa",
+        });
         return {
             success: true,
             id: capaNumber,
@@ -2561,6 +3243,28 @@ class QualityService {
         const name = input.name || "Quality Assurance Compliance Report";
         const category = input.category || "CRITICAL_CONTROL_POINTS";
         const dateStr = new Date().toISOString().split("T")[0];
+        let liveRecordsCount = 0;
+        try {
+            if ((0, tenantContext_js_1.isValidUuid)(tenantId)) {
+                const client = await database_js_1.pool.connect();
+                try {
+                    const sumRes = await client.query(`SELECT
+              (SELECT count(*)::int FROM public.ccp_checks WHERE tenant_id = $1) +
+              (SELECT count(*)::int FROM public.product_checks WHERE tenant_id = $1) +
+              (SELECT count(*)::int FROM public.quality_holds WHERE tenant_id = $1) +
+              (SELECT count(*)::int FROM public.deviations WHERE tenant_id = $1) +
+              (SELECT count(*)::int FROM public.qa_releases WHERE tenant_id = $1) +
+              (SELECT count(*)::int FROM public.preop_checks WHERE tenant_id = $1) AS total`, [tenantId]);
+                    liveRecordsCount = Number(sumRes.rows[0]?.total || 0);
+                }
+                finally {
+                    client.release();
+                }
+            }
+        }
+        catch (e) {
+            console.warn("generateQualityReport live count warning:", e.message);
+        }
         const [created] = await database_js_1.db
             .insert(quality_js_1.qaReports)
             .values({
@@ -2572,7 +3276,7 @@ class QualityService {
             category: category,
             format: "PDF / CSV",
             status: "READY",
-            recordsCount: 35,
+            recordsCount: liveRecordsCount,
             generatedBy: userId || "",
             downloadUrl: `/api/v1/quality/reports/download/${reportCode}`
         })
@@ -3005,7 +3709,7 @@ class QualityService {
                 method: s.method,
                 passed: null,
                 notes: "",
-                lineName: body?.line || "LINE-2 (abc)",
+                lineName: body?.line || "",
                 batchNumber: body?.batch || ""
             });
         }

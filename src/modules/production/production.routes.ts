@@ -9,7 +9,7 @@ export async function productionRoutes(fastify: FastifyInstance) {
   // Dynamic PostgreSQL RBAC Permission Enforcement Hook
   fastify.addHook("preHandler", async (request, reply) => {
     const user = (request as any).user;
-    if (!user || user.isMasterAdmin || user.role === "admin" || user.role === "master_admin" || user.role === "super_admin" || user.role === "system_admin") {
+    if (!user || user.isMasterAdmin || user.role === "admin" || user.role === "company_admin" || user.role === "master_admin" || user.role === "super_admin" || user.role === "system_admin") {
       return;
     }
 
@@ -89,6 +89,9 @@ export async function productionRoutes(fastify: FastifyInstance) {
   fastify.get("/processing-orders/:id/raw-material-lots/selection-priority", { schema: { tags: ["Production & MES"], summary: "Get FIFO / FEFO Raw-Material Lot Selection Priority Alias" } }, productionController.getRawMaterialLotSelectionPriority.bind(productionController));
   fastify.post("/orders/:id/execute-processing", { schema: { tags: ["Production & MES"], summary: "Execute Processing Order Workflow" } }, productionController.executeProcessingWorkflow.bind(productionController));
   fastify.post("/orders/:id/execute-packaging", { schema: { tags: ["Production & MES"], summary: "Execute Packaging Order Workflow (Boundary check)" } }, productionController.executePackagingWorkflow.bind(productionController));
+  fastify.post("/orders/from-schedule", { schema: { tags: ["Production & MES"], summary: "Generate Production Order from Approved APS Schedule" } }, productionController.generateOrderFromSchedule.bind(productionController));
+  fastify.post("/orders/:id/output", { schema: { tags: ["Production & MES"], summary: "Record Actual & Partial Production Output Quantity" } }, productionController.recordOrderProductionOutput.bind(productionController));
+  fastify.patch("/orders/:id/production", { schema: { tags: ["Production & MES"], summary: "Record Actual & Partial Production Output Alias" } }, productionController.recordOrderProductionOutput.bind(productionController));
   fastify.post("/orders/processing", { schema: { tags: ["Production & MES"], summary: "Create Processing Order" } }, productionController.createProcessingOrder.bind(productionController));
   fastify.post("/orders", { schema: { tags: ["Production & MES"], summary: "Create Production Order" } }, productionController.createOrder.bind(productionController));
   fastify.put("/orders/:id", { schema: { tags: ["Production & MES"], summary: "Update Production Order" } }, productionController.updateOrder.bind(productionController));

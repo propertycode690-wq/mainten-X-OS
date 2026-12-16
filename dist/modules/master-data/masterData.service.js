@@ -6,6 +6,7 @@ const masterData_js_1 = require("../../db/schema/masterData.js");
 const tenants_js_1 = require("../../db/schema/tenants.js");
 const drizzle_orm_1 = require("drizzle-orm");
 const AppError_js_1 = require("../../shared/errors/AppError.js");
+const isUuidValue = (v) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim());
 let inMemoryCompanies = [];
 let inMemoryPlants = [];
 let inMemoryDepartments = [];
@@ -244,8 +245,8 @@ class MasterDataService {
                     location: `${p.city}, ${p.state || ""}, ${p.country || ""}`.replace(/,\s*,/g, ",").replace(/,\s*$/, ""),
                     status: p.isActive ? "Active" : "Inactive",
                     isActive: p.isActive,
-                    capacity: "350,000 Units/Day",
-                    dailyCapacity: "350,000 Units/Day",
+                    capacity: p.dailyCapacity || "350,000 Units/Day",
+                    dailyCapacity: p.dailyCapacity || "350,000 Units/Day",
                     linesCount: 0,
                     createdAt: p.createdAt,
                     updatedAt: p.updatedAt,
@@ -277,7 +278,7 @@ class MasterDataService {
         const newId = `PLT-0${inMemoryPlants.length + 1}`;
         const plantCode = (input.code ? String(input.code).trim().toUpperCase() : `PLT-${Date.now().toString().slice(-4)}`);
         const plantName = (input.name || "Main Manufacturing Plant").toString().trim();
-        const city = (input.city || (input.location ? input.location.split(',')[0]?.trim() : "Oshawa") || "Oshawa").toString().trim();
+        const city = (input.city || (input.location ? input.location.split(',')[0]?.trim() : "Demo City") || "Demo City").toString().trim();
         const state = (input.state || (input.location ? input.location.split(',')[1]?.trim() : "Ontario") || "Ontario").toString().trim();
         const country = (input.country || (input.location ? input.location.split(',')[2]?.trim() : "Canada") || "Canada").toString().trim();
         const timezone = ((input.timezone || "America/Toronto").replace(/\s*\(.*\)/, "").trim()) || "America/Toronto";
@@ -310,6 +311,7 @@ class MasterDataService {
                     state,
                     country,
                     timezone,
+                    dailyCapacity: newPlant.dailyCapacity,
                     isActive,
                     createdAt: new Date(),
                     updatedAt: new Date(),
@@ -355,6 +357,9 @@ class MasterDataService {
             }
             if (input.timezone)
                 updateData.timezone = input.timezone.replace(/\s*\(.*\)/, "").trim();
+            if (input.dailyCapacity !== undefined || input.capacity !== undefined) {
+                updateData.dailyCapacity = input.dailyCapacity || input.capacity;
+            }
             if (input.status !== undefined)
                 updateData.isActive = input.status === "Active" || input.status === true;
             await database_js_1.db
@@ -423,16 +428,15 @@ class MasterDataService {
         const costCenter = input.costCenter || "CC-101";
         const operatingShifts = input.operatingShifts || "3 Shifts (24/7 Continuous)";
         const status = input.status || "Active";
-        const targetId = input.id || input.departmentId || `DEP-${Date.now().toString().slice(-4)}`;
         const plantId = input.plantId || null;
         try {
             const res = await database_js_1.db.execute((0, drizzle_orm_1.sql) `
-        INSERT INTO public.departments (id, plant_id, code, name, dept_head, cost_center, operating_shifts, status, created_at, updated_at)
-        VALUES (${targetId}, ${plantId}, ${code}, ${name}, ${deptHead}, ${costCenter}, ${operatingShifts}, ${status}, NOW(), NOW())
+        INSERT INTO public.departments (id, tenant_id, plant_id, code, name, dept_head, manager_name, cost_center, operating_shifts, status, is_active, created_at)
+        VALUES (gen_random_uuid(), ${tenantId || null}::uuid, ${plantId}, ${code}, ${name}, ${deptHead}, ${deptHead}, ${costCenter}, ${operatingShifts}, ${status}, ${status === "Active"}, NOW())
         RETURNING *
       `);
             const row = res?.rows?.[0] || (Array.isArray(res) ? res[0] : null);
-            const newId = row?.id ? String(row.id) : targetId;
+            const newId = row?.id ? String(row.id) : "";
             return {
                 id: newId,
                 departmentId: newId,
@@ -462,8 +466,7 @@ class MasterDataService {
           cost_center = COALESCE(${input.costCenter || null}, cost_center),
           operating_shifts = COALESCE(${input.operatingShifts || null}, operating_shifts),
           status = COALESCE(${input.status || null}, status),
-          plant_id = COALESCE(${input.plantId || null}, plant_id),
-          updated_at = NOW()
+          plant_id = COALESCE(${input.plantId || null}, plant_id)
         WHERE id::text = ${id} OR code = ${id} OR lower(code) = lower(${id})
       `);
             return { id, ...input };
@@ -1802,9 +1805,6 @@ class MasterDataService {
     // 11. LINE TARGETS
     // ==========================================
     async listLineTargets(tenantId) {
-        if (tenantId) {
-            return [];
-        }
         try {
             const res = await database_js_1.db.execute((0, drizzle_orm_1.sql) `
         SELECT 
@@ -1864,7 +1864,7 @@ class MasterDataService {
         return inMemoryLineTargets;
     }
     async createLineTarget(tenantId, input) {
-        const targetIdVal = input.targetId || `TGT-0${inMemoryLineTargets.length + 1}`;
+        const targetIdVal = input.targetId || `TGT-${Date.now().toString().slice(-6)}`;
         const plantIdVal = input.plantId || "PLT-01";
         const lineIdVal = input.lineId || "LIN-01";
         const lineNameVal = input.lineName || "High-Speed Bottling Line 1";
@@ -1919,6 +1919,7 @@ class MasterDataService {
         }
         catch (err) {
             console.warn("DB createLineTarget error:", err.message);
+            throw new Error(`Database error saving line target: ${err.message}`);
         }
         const newTarget = {
             id: dbId || targetIdVal,
@@ -2599,12 +2600,20 @@ class MasterDataService {
     // ==========================================
     async listSkus(tenantId) {
         try {
-            const res = await database_js_1.db.execute((0, drizzle_orm_1.sql) `SELECT * FROM public.skus ORDER BY created_at DESC`);
+            const res = await database_js_1.db.execute((0, drizzle_orm_1.sql) `
+        SELECT s.*, pf.name AS family_name, pf.code AS family_code
+        FROM public.skus s
+        LEFT JOIN public.product_families pf ON pf.id = s.family_id
+        ORDER BY s.created_at DESC
+      `);
             const rows = res?.rows || (Array.isArray(res) ? res : []);
             if (rows) {
                 return rows.map((s) => ({
                     id: s.id,
                     skuId: s.id,
+                    familyId: s.family_id || "",
+                    family: s.family_name || "",
+                    familyCode: s.family_code || "",
                     skuCode: s.sku_code || s.code || `SKU-${s.id.substring(0, 4)}`,
                     code: s.sku_code || s.code,
                     name: s.name || "Product SKU",
@@ -2638,8 +2647,8 @@ class MasterDataService {
             name: input.name,
             category: input.category || "Finished Goods",
             itemType: input.itemType || "Finished Good",
-            familyId: input.familyId || "PF-01",
-            family: input.family || "Carbonated Soft Drinks",
+            familyId: input.familyId || "",
+            family: input.family || "",
             uom: input.uom || "Bottles",
             plantId: input.plantId || "PLT-01",
             stdCost: Number(input.stdCost || input.standardCost) || 0.50,
@@ -2674,6 +2683,7 @@ class MasterDataService {
                 uom: newSku.uom,
                 standardCost: isNaN(Number(costRaw)) ? "0" : costRaw,
                 shelfLifeDays: newSku.shelfLifeDays,
+                familyId: isUuidValue(input.familyId) ? input.familyId : null,
                 isActive: newSku.status !== "Inactive",
             }).returning();
             if (insertedSku) {
@@ -2683,6 +2693,7 @@ class MasterDataService {
         }
         catch (err) {
             console.warn("DB insert sku error:", err.message);
+            throw new Error(`Database error saving SKU: ${err.message}`);
         }
         return newSku;
     }
@@ -2703,6 +2714,8 @@ class MasterDataService {
                 updates.category = cat;
             if (input.uom)
                 updates.uom = input.uom;
+            if (input.familyId !== undefined)
+                updates.familyId = isUuidValue(input.familyId) ? input.familyId : null;
             if (input.plantId && input.plantId.includes("-") && input.plantId.length > 20)
                 updates.plantId = input.plantId;
             if (input.description !== undefined)
@@ -2836,11 +2849,11 @@ class MasterDataService {
                         expectedYieldPct: Number(r.yield_percent) || 99.0,
                         status: statusDisplay,
                         approvalStatus: r.approval_status || "Approved",
-                        createdBy: r.created_by || "Stefan Crawford",
+                        createdBy: r.created_by || "Alex Morgan",
                         lastUpdated: r.updated_at ? new Date(r.updated_at).toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10),
                         components,
                         revisionHistory: [
-                            { revision: r.version || "R1", status: r.approval_status || "Approved", createdBy: r.created_by || "Stefan Crawford", date: new Date(r.created_at).toISOString().substring(0, 10), changes: "Formulation active in PostgreSQL public.boms", approvedBy: "Stephanie Kuzmych" }
+                            { revision: r.version || "R1", status: r.approval_status || "Approved", createdBy: r.created_by || "Alex Morgan", date: new Date(r.created_at).toISOString().substring(0, 10), changes: "Formulation active in PostgreSQL public.boms", approvedBy: "Dr. Rachel Thorne" }
                         ]
                     };
                 });
@@ -2908,7 +2921,7 @@ class MasterDataService {
             const yieldNum = Number(String(input.yieldTarget || input.yieldPercent || "99.0").replace(/[^\d.]/g, "")) || 99.0;
             const status = input.status || "Draft";
             const approvalStatus = input.approvalStatus || (status === "Active" ? "Approved" : "Draft");
-            const createdBy = input.createdBy || "Ronald Robinson";
+            const createdBy = input.createdBy || "Sarah Jenkins";
             // 4. Insert into public.boms
             const [inserted] = await database_js_1.db.insert(masterData_js_1.boms).values({
                 tenantId: resolvedTenantId,
@@ -3001,7 +3014,7 @@ class MasterDataService {
                 createdBy,
                 lastUpdated: new Date().toISOString().substring(0, 10),
                 revisionHistory: [
-                    { revision: version, status: approvalStatus, createdBy, date: new Date().toISOString().substring(0, 10), changes: "Initial BOM Draft Formulation registered in DB.", approvedBy: approvalStatus === "Approved" ? "Stephanie Kuzmych" : "-" }
+                    { revision: version, status: approvalStatus, createdBy, date: new Date().toISOString().substring(0, 10), changes: "Initial BOM Draft Formulation registered in DB.", approvedBy: approvalStatus === "Approved" ? "Dr. Rachel Thorne" : "-" }
                 ]
             };
         }
@@ -3260,11 +3273,11 @@ class MasterDataService {
                 plantMap.set(p.id, p.name);
             });
             return rows.map((r) => {
-                const plantName = (r.plantId && plantMap.get(r.plantId)) || "Plant 1 - Meat Processing & Smokehouse Facility";
-                const lineName = (r.lineId && lineMap.get(r.lineId)) || "Line 1 - Smokehouse & Grinder Line";
+                const plantName = r.plantName || (r.plantId && plantMap.get(r.plantId)) || "Plant 1 - Meat Processing & Smokehouse Facility";
+                const lineName = r.lineName || (r.lineId && lineMap.get(r.lineId)) || "Line 1 - Smokehouse & Grinder Line";
                 const rawStatus = (r.status || "Operational").trim();
                 const formattedStatus = rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1).toLowerCase();
-                const rawCrit = (r.criticalLevel || "Medium").replace(/^CRITICAL_/i, "").replace(/_P[1-3]$/i, "");
+                const rawCrit = (r.criticalLevel || r.criticality || "Medium").replace(/^CRITICAL_/i, "").replace(/_P[1-3]$/i, "");
                 const criticality = rawCrit.charAt(0).toUpperCase() + rawCrit.slice(1).toLowerCase();
                 return {
                     id: r.assetCode || r.id,
@@ -3272,13 +3285,13 @@ class MasterDataService {
                     assetCode: r.assetCode,
                     dbId: r.id,
                     name: r.name,
-                    type: r.modelNumber || "Packaging & Bottling",
+                    type: r.type || r.modelNumber || "Packaging & Bottling",
                     department: r.department || "Packaging",
                     plant: plantName,
                     plantId: r.plantId ? String(r.plantId) : "",
                     line: lineName,
                     lineId: r.lineId ? String(r.lineId) : null,
-                    location: r.location || "Bay 4A",
+                    location: r.location || "—",
                     status: formattedStatus,
                     health: Number(r.healthPercent) ?? 100,
                     healthScore: Number(r.healthPercent) ?? 100,
@@ -3287,7 +3300,7 @@ class MasterDataService {
                     mttr: Number(r.mttrHours) || 0,
                     vibration: null,
                     temperature: null,
-                    manufacturer: r.manufacturer || "Krones AG",
+                    manufacturer: r.manufacturer || "",
                     model: r.modelNumber || null,
                     serialNumber: r.serialNumber || (r.assetCode ? `SN-${r.assetCode}` : null),
                     nameplatePower: r.nameplatePower || null,
@@ -3310,19 +3323,54 @@ class MasterDataService {
     async createAsset(tenantId, input) {
         const tId = tenantId || "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
         let plantId = input.plantId;
+        let resolvedPlantName = input.plant ? String(input.plant).trim() : null;
         if (!plantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(plantId)) {
-            const p = await database_js_1.db.select({ id: tenants_js_1.plants.id }).from(tenants_js_1.plants).limit(1);
-            plantId = p[0]?.id || "bead41e2-b735-41b8-bd00-bdba1682fb6a";
+            if (resolvedPlantName) {
+                const matchedPlant = await database_js_1.db
+                    .select({ id: tenants_js_1.plants.id, name: tenants_js_1.plants.name })
+                    .from(tenants_js_1.plants)
+                    .where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(tenants_js_1.plants.code, resolvedPlantName), (0, drizzle_orm_1.ilike)(tenants_js_1.plants.name, `%${resolvedPlantName}%`)))
+                    .limit(1);
+                if (matchedPlant[0]) {
+                    plantId = matchedPlant[0].id;
+                    resolvedPlantName = matchedPlant[0].name;
+                }
+            }
+            if (!plantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(plantId)) {
+                const p = await database_js_1.db.select({ id: tenants_js_1.plants.id, name: tenants_js_1.plants.name }).from(tenants_js_1.plants).limit(1);
+                plantId = p[0]?.id || "bead41e2-b735-41b8-bd00-bdba1682fb6a";
+                if (!resolvedPlantName && p[0]?.name)
+                    resolvedPlantName = p[0].name;
+            }
         }
-        let lineId = input.lineId;
-        if (lineId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lineId)) {
-            const pl = await database_js_1.db.select({ id: masterData_js_1.productionLines.id }).from(masterData_js_1.productionLines).where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(masterData_js_1.productionLines.name, lineId), (0, drizzle_orm_1.eq)(masterData_js_1.productionLines.code, lineId))).limit(1);
+        let lineId = input.lineId || null;
+        let resolvedLineName = input.line ? String(input.line).trim() : null;
+        const rawLineLookup = lineId || resolvedLineName;
+        if (rawLineLookup && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawLineLookup)) {
+            const pl = await database_js_1.db
+                .select({ id: masterData_js_1.productionLines.id, name: masterData_js_1.productionLines.name })
+                .from(masterData_js_1.productionLines)
+                .where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(masterData_js_1.productionLines.name, rawLineLookup), (0, drizzle_orm_1.eq)(masterData_js_1.productionLines.code, rawLineLookup), (0, drizzle_orm_1.ilike)(masterData_js_1.productionLines.name, `%${rawLineLookup}%`)))
+                .limit(1);
             lineId = pl[0]?.id || null;
+            if (pl[0]?.name && !resolvedLineName)
+                resolvedLineName = pl[0].name;
         }
-        // Auto-increment code if needed: AST-001, AST-002...
+        // Preserve explicit custom Asset IDs; auto-generate only if blank or generic placeholder
         let assetCode = input.assetCode || input.assetId || input.id;
-        const isAutoFormat = !assetCode || assetCode.startsWith("AST-00") || assetCode.startsWith("AST-");
-        if (isAutoFormat) {
+        const cleanedCode = assetCode ? String(assetCode).trim().toUpperCase() : "";
+        const isBlankOrPlaceholder = !cleanedCode || /^ASSET-\d+$/i.test(cleanedCode);
+        let needsAutoCode = isBlankOrPlaceholder;
+        if (!needsAutoCode) {
+            const existingCheck = await database_js_1.db.select({ id: masterData_js_1.assets.id }).from(masterData_js_1.assets).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(masterData_js_1.assets.tenantId, tId), (0, drizzle_orm_1.eq)(masterData_js_1.assets.assetCode, cleanedCode))).limit(1);
+            if (existingCheck[0]) {
+                assetCode = cleanedCode;
+            }
+            else {
+                assetCode = cleanedCode;
+            }
+        }
+        if (needsAutoCode) {
             try {
                 const existingRes = await database_js_1.db.execute((0, drizzle_orm_1.sql) `SELECT asset_code FROM public.assets`);
                 const rows = (existingRes?.rows || (Array.isArray(existingRes) ? existingRes : []));
@@ -3341,23 +3389,32 @@ class MasterDataService {
                 assetCode = `AST-${Date.now().toString().slice(-4)}`;
             }
         }
-        else {
-            assetCode = String(assetCode).trim().toUpperCase();
-        }
         const name = String(input.name || "Unnamed Machine").trim();
+        const assetType = input.type ? String(input.type).trim() : null;
         const status = String(input.status || "OPERATIONAL").toUpperCase();
         const healthPercent = Number(input.health ?? input.healthPercent) || 98;
         const criticalLevel = String(input.criticality || input.criticalLevel || "IMPORTANT_P2");
         const mtbfHours = String(input.mtbf || input.mtbfHours || "400.0");
         const mttrHours = String(input.mttr || input.mttrHours || "1.5");
-        const manufacturer = String(input.manufacturer || "Krones AG").trim();
+        const manufacturer = input.manufacturer ? String(input.manufacturer).trim() : null;
         const modelNumber = String(input.model || input.modelNumber || input.type || "Packaging & Bottling").trim();
+        const location = input.location ? String(input.location).trim() : null;
+        const serialNumber = input.serialNumber ? String(input.serialNumber).trim() : `SN-${assetCode}`;
+        const nameplatePower = input.nameplatePower ? String(input.nameplatePower).trim() : null;
+        const ratedSpeed = input.ratedSpeed ? String(input.ratedSpeed).trim() : null;
+        const warrantyExpiry = input.warrantyExpiry ? String(input.warrantyExpiry).trim() : null;
+        const operatingHours = input.operatingHours != null || input.runtimeHours != null ? Number(input.operatingHours ?? input.runtimeHours) : null;
         const [inserted] = await database_js_1.db.insert(masterData_js_1.assets).values({
             tenantId: tId,
             plantId,
             lineId: lineId || null,
+            assetId: assetCode,
             assetCode,
             name,
+            type: assetType,
+            lineName: resolvedLineName,
+            plantName: resolvedPlantName,
+            criticality: input.criticality ? String(input.criticality).trim() : null,
             criticalLevel,
             status,
             healthPercent,
@@ -3365,7 +3422,13 @@ class MasterDataService {
             mttrHours,
             manufacturer,
             modelNumber,
-            installDate: input.installedDate ? new Date(input.installedDate) : new Date(),
+            location,
+            serialNumber,
+            nameplatePower,
+            ratedSpeed,
+            warrantyExpiry,
+            operatingHours: Number.isFinite(operatingHours) ? operatingHours : null,
+            installDate: (input.commissionDate || input.installedDate) ? new Date(input.commissionDate || input.installedDate) : new Date(),
             lastServiceDate: new Date(),
         }).returning();
         return {
@@ -3374,24 +3437,30 @@ class MasterDataService {
             assetCode: inserted.assetCode,
             dbId: inserted.id,
             name: inserted.name,
-            type: inserted.modelNumber,
+            type: inserted.type || inserted.modelNumber,
             department: input.department || "Packaging",
-            plant: input.plant || "Plant 1 - Meat Processing & Smokehouse Facility",
+            plant: inserted.plantName || resolvedPlantName || "Plant 1 - Meat Processing & Smokehouse Facility",
             plantId,
-            line: input.line || "Line 1 - Smokehouse & Grinder Line",
+            line: inserted.lineName || resolvedLineName || "Line 1 - Smokehouse & Grinder Line",
             lineId,
-            location: input.location || "Bay 4A - Main Hall",
+            location: inserted.location || "—",
             status: input.status || "Operational",
             health: inserted.healthPercent,
             healthScore: inserted.healthPercent,
             criticality: input.criticality || "Medium",
             mtbf: Number(inserted.mtbfHours),
             mttr: Number(inserted.mttrHours),
-            vibration: 1.5,
-            temperature: 55.0,
-            manufacturer: inserted.manufacturer,
+            vibration: null,
+            temperature: null,
+            manufacturer: inserted.manufacturer || "",
             model: inserted.modelNumber,
-            serialNumber: `SN-${inserted.assetCode}`,
+            serialNumber: inserted.serialNumber || `SN-${inserted.assetCode}`,
+            nameplatePower: inserted.nameplatePower || null,
+            ratedSpeed: inserted.ratedSpeed || null,
+            warrantyExpiry: inserted.warrantyExpiry || null,
+            runtimeHours: inserted.operatingHours ?? null,
+            operatingHours: inserted.operatingHours ?? null,
+            commissionDate: inserted.installDate ? new Date(inserted.installDate).toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10),
             installedDate: inserted.installDate ? new Date(inserted.installDate).toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10),
             createdAt: inserted.createdAt,
         };

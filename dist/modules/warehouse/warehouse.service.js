@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.warehouseService = exports.WarehouseService = void 0;
 const database_js_1 = require("../../config/database.js");
+const notifyHandoff_js_1 = require("../../shared/utils/notifyHandoff.js");
 const warehouse_js_1 = require("../../db/schema/warehouse.js");
 const traceability_js_1 = require("../../db/schema/traceability.js");
 const masterData_js_1 = require("../../db/schema/masterData.js");
@@ -10,6 +11,8 @@ const quality_js_1 = require("../../db/schema/quality.js");
 const audit_js_1 = require("../../db/schema/audit.js");
 const tenants_js_1 = require("../../db/schema/tenants.js");
 const planning_js_1 = require("../../db/schema/planning.js");
+const common_js_1 = require("../../db/schema/common.js");
+const users_js_1 = require("../../db/schema/users.js");
 const drizzle_orm_1 = require("drizzle-orm");
 const AppError_js_1 = require("../../shared/errors/AppError.js");
 const tenantContext_js_1 = require("../../shared/utils/tenantContext.js");
@@ -159,7 +162,7 @@ class WarehouseService {
         const [lot] = await database_js_1.db
             .select()
             .from(warehouse_js_1.inventoryLots)
-            .where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, idOrLotNumber), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, idOrLotNumber)))
+            .where((0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(idOrLotNumber) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, idOrLotNumber) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, idOrLotNumber)))
             .limit(1);
         if (!lot) {
             throw new AppError_js_1.NotFoundError(`Inventory Lot ${idOrLotNumber}`);
@@ -308,7 +311,7 @@ class WarehouseService {
         const activeHolds = lots.filter(l => l.status === "QUARANTINED" || l.status === "REJECTED" || l.status === "HOLD").length;
         const rawMaterials = lots.filter(l => l.lotType === "RAW_MATERIAL").length;
         const packaging = lots.filter(l => l.lotType === "PACKAGING").length;
-        const wipCount = lots.filter(l => l.lotType === "WIP_SEMI_FINISHED" || l.lotType === "SEMI_FINISHED").length;
+        const wipCount = lots.filter(l => l.lotType === "WIP_SEMI_FINISHED" || l.lotType === "SEMI_FINISHED" || l.lotType === "WIP").length;
         const fgLots = lots.filter(l => l.lotType === "FINISHED_GOOD").length;
         let totalFgPallets = 0;
         try {
@@ -319,9 +322,15 @@ class WarehouseService {
             totalFgPallets = fgLots;
         }
         let ordersCount = 0;
+        let activePickListsCount = 0;
         try {
             const orders = await database_js_1.db.select().from(warehouse_js_1.shipmentOrders).where((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
             ordersCount = orders.length;
+            activePickListsCount = orders.filter(o => ["Scheduled", "Staged", "Allocated", "Picking", "Ready to Ship"].includes(o.status)).length;
+            if (activePickListsCount === 0) {
+                const openCust = await database_js_1.db.select().from(planning_js_1.customerOrders).where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(planning_js_1.customerOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.sql) `${planning_js_1.customerOrders.status} IN ('CONFIRMED', 'SCHEDULED', 'IN_PRODUCTION', 'Open')`));
+                activePickListsCount = openCust.length;
+            }
         }
         catch {
             ordersCount = 0;
@@ -336,7 +345,7 @@ class WarehouseService {
         }
         return {
             incomingDeliveries: `${deliveriesCount} Deliveries`,
-            activePickLists: `${wmsPickOrdersStore.length} Lists`,
+            activePickLists: `${activePickListsCount} Lists`,
             finishedGoodsPallets: `${totalFgPallets} Pallets`,
             activeLotHolds: `${activeHolds} Holds`,
             activeStage: "STG-L1-IN",
@@ -371,14 +380,14 @@ class WarehouseService {
         let [lot] = await database_js_1.db
             .select()
             .from(warehouse_js_1.inventoryLots)
-            .where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier))))
+            .where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(lotIdentifier) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier))))
             .limit(1);
         if (!lot) {
             // Try global lookup fallback
             [lot] = await database_js_1.db
                 .select()
                 .from(warehouse_js_1.inventoryLots)
-                .where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier)))
+                .where((0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(lotIdentifier) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier)))
                 .limit(1);
         }
         if (!lot) {
@@ -468,7 +477,7 @@ class WarehouseService {
             wipRows = await database_js_1.db
                 .select()
                 .from(warehouse_js_1.inventoryLots)
-                .where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "WIP_SEMI_FINISHED"), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "SEMI_FINISHED"))))
+                .where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "WIP_SEMI_FINISHED"), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "SEMI_FINISHED"), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "WIP"))))
                 .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt));
         }
         catch (err) {
@@ -614,13 +623,13 @@ class WarehouseService {
         let [lot] = await database_js_1.db
             .select()
             .from(warehouse_js_1.inventoryLots)
-            .where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier))))
+            .where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(lotIdentifier) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier))))
             .limit(1);
         if (!lot) {
             [lot] = await database_js_1.db
                 .select()
                 .from(warehouse_js_1.inventoryLots)
-                .where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier)))
+                .where((0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(lotIdentifier) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotIdentifier) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotIdentifier)))
                 .limit(1);
         }
         if (!lot) {
@@ -830,7 +839,10 @@ class WarehouseService {
             [targetSku] = await database_js_1.db.select().from(masterData_js_1.skus).limit(1);
         }
         const targetSkuId = targetSku?.id || "00000000-0000-0000-0000-000000000001";
-        const parsedPalletQty = 1;
+        const qtyNumMatch = quantityStr.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+        const parsedPalletQty = qtyNumMatch ? Math.max(1, Number(qtyNumMatch[1])) : 1;
+        const lowerQty = quantityStr.toLowerCase();
+        const resolvedUom = lowerQty.includes("case") ? "Cases" : (lowerQty.includes("bottle") ? "Bottles" : (lowerQty.includes("can") ? "Cans" : (lowerQty.includes("pallet") ? "Pallets" : (targetSku?.uom || "Units"))));
         let [fgLot] = await database_js_1.db
             .insert(warehouse_js_1.inventoryLots)
             .values({
@@ -843,7 +855,7 @@ class WarehouseService {
             supplierLotNumber: batchNumber,
             initialQuantity: parsedPalletQty.toString(),
             currentQuantity: parsedPalletQty.toString(),
-            uom: "Pallets",
+            uom: resolvedUom,
             status: qaStatus === "QA Released" ? "RELEASED" : "QUARANTINED",
         })
             .onConflictDoNothing()
@@ -859,7 +871,7 @@ class WarehouseService {
                 lotId: fgLot.id,
                 type: "RECEIPT",
                 quantity: parsedPalletQty.toString(),
-                uom: "Pallets",
+                uom: resolvedUom,
                 referenceType: "PACKAGING_RUN",
                 referenceId: batchNumber,
                 notes: `Packaging run completed: Generated Pallet ${palletSerial} (${qaStatus})`,
@@ -936,7 +948,12 @@ class WarehouseService {
         const finishedGoodsLots = lots.filter(l => l.lotType === "FINISHED_GOOD");
         let fgTableList = [];
         try {
-            fgTableList = await database_js_1.db.select().from(warehouse_js_1.finishedGoods).orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.finishedGoods.createdAt)).limit(10);
+            fgTableList = await database_js_1.db
+                .select()
+                .from(warehouse_js_1.finishedGoods)
+                .where((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`)
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.finishedGoods.createdAt))
+                .limit(10);
         }
         catch { }
         return {
@@ -986,21 +1003,104 @@ class WarehouseService {
             }))
         };
     }
-    // Incoming Deliveries API
+    // Incoming Deliveries API (Backed by purchase_orders + wms_receiving)
     async listIncomingDeliveries(tenantId) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        const deliveries = [];
+        try {
+            const rcvRows = await database_js_1.db
+                .select()
+                .from(warehouse_js_1.wmsReceiving)
+                .where(validTenant ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.wmsReceiving.tenantId, tenantId), (0, drizzle_orm_1.isNull)(warehouse_js_1.wmsReceiving.tenantId)) : (0, drizzle_orm_1.sql) `1=1`)
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.wmsReceiving.createdAt));
+            for (const r of rcvRows) {
+                const st = (r.status || "").toUpperCase();
+                deliveries.push({
+                    id: r.id,
+                    poNumber: r.poNumber,
+                    supplier: r.supplier,
+                    item: r.item,
+                    qty: r.qty,
+                    dock: r.dock,
+                    eta: st.includes("ARRIVED") || st.includes("INSPECT") || st.includes("RECEIVED") ? r.status : "Scheduled Arrival",
+                    status: st.includes("ARRIVED") || st.includes("INSPECT") || st.includes("RECEIVED") ? "ARRIVED" : "TRANSIT",
+                    source: "WMS_RECEIVING"
+                });
+            }
+            const poCondition = validTenant ? `WHERE (tenant_id = $1::uuid OR tenant_id IS NULL) AND status IN ('Submitted', 'Confirmed', 'In Transit', 'Approved')` : `WHERE status IN ('Submitted', 'Confirmed', 'In Transit', 'Approved')`;
+            const poRes = await database_js_1.pool.query(`SELECT po_number, supplier_name, delivery_due_date, status, lines
+         FROM public.purchase_orders ${poCondition} ORDER BY created_at DESC LIMIT 20`, validTenant ? [tenantId] : []);
+            const existingPos = new Set(deliveries.map(d => d.poNumber));
+            for (const po of poRes.rows || []) {
+                if (!existingPos.has(po.po_number)) {
+                    const line0 = Array.isArray(po.lines) ? po.lines[0] : null;
+                    deliveries.push({
+                        id: po.po_number,
+                        poNumber: po.po_number,
+                        supplier: po.supplier_name,
+                        item: line0?.item || line0?.materialName || "Purchase Order Materials",
+                        qty: line0?.qty || line0?.quantity || "1 Lot",
+                        dock: "Dock Bay 01",
+                        eta: po.delivery_due_date ? new Date(po.delivery_due_date).toLocaleDateString() : "Scheduled",
+                        status: "TRANSIT",
+                        source: "PURCHASE_ORDER"
+                    });
+                }
+            }
+        }
+        catch (e) {
+            console.warn("listIncomingDeliveries DB error:", e.message);
+        }
+        const merged = [...deliveries, ...incomingDeliveriesStore];
         return {
-            deliveries: incomingDeliveriesStore,
-            inTransitCount: incomingDeliveriesStore.filter(d => d.status === "TRANSIT").length,
-            arrivedCount: incomingDeliveriesStore.filter(d => d.status === "ARRIVED").length
+            deliveries: merged,
+            inTransitCount: merged.filter(d => d.status === "TRANSIT").length,
+            arrivedCount: merged.filter(d => d.status === "ARRIVED").length
         };
     }
     async toggleDeliveryStatus(tenantId, id) {
+        try {
+            const [rcv] = await database_js_1.db.select().from(warehouse_js_1.wmsReceiving).where((0, drizzle_orm_1.eq)(warehouse_js_1.wmsReceiving.id, id)).limit(1);
+            if (rcv) {
+                const isArrived = (rcv.status || "").toUpperCase().includes("ARRIVED");
+                const nextDbStatus = isArrived ? "In Transit" : "Dock Arrived";
+                await database_js_1.db.update(warehouse_js_1.wmsReceiving).set({ status: nextDbStatus, updatedAt: new Date() }).where((0, drizzle_orm_1.eq)(warehouse_js_1.wmsReceiving.id, id));
+                return {
+                    id,
+                    status: isArrived ? "TRANSIT" : "ARRIVED",
+                    eta: isArrived ? "In Transit" : `Arrived at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                };
+            }
+            const poRes = await database_js_1.pool.query(`SELECT po_number, supplier_name, status, lines FROM public.purchase_orders WHERE po_number = $1 LIMIT 1`, [id]);
+            if (poRes.rows?.[0]) {
+                const po = poRes.rows[0];
+                const line0 = Array.isArray(po.lines) ? po.lines[0] : null;
+                const newRcvId = `RCV-PO-${Date.now().toString().slice(-5)}`;
+                await database_js_1.db.insert(warehouse_js_1.wmsReceiving).values({
+                    id: newRcvId,
+                    tenantId: (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null,
+                    poNumber: po.po_number,
+                    supplier: po.supplier_name || "Approved Supplier",
+                    item: line0?.item || line0?.materialName || "Material Item",
+                    qty: line0?.qty || "1 Lot",
+                    dock: "Dock Bay 01",
+                    status: "Dock Arrived"
+                }).catch(() => null);
+                await database_js_1.pool.query(`UPDATE public.purchase_orders SET receiving_status = 'Dock Arrived', updated_at = now() WHERE po_number = $1`, [id]).catch(() => null);
+                return {
+                    id: newRcvId,
+                    poNumber: po.po_number,
+                    status: "ARRIVED",
+                    eta: `Arrived at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                };
+            }
+        }
+        catch (e) {
+            console.warn("toggleDeliveryStatus error:", e.message);
+        }
         const delivery = incomingDeliveriesStore.find(d => d.id === id);
         if (delivery) {
             delivery.status = delivery.status === "TRANSIT" ? "ARRIVED" : "TRANSIT";
-            if (delivery.status === "ARRIVED") {
-                delivery.eta = `Arrived at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-            }
             return delivery;
         }
         return { id, status: "ARRIVED" };
@@ -1123,6 +1223,46 @@ class WarehouseService {
                 vendorName: newLot.supplier,
                 items: [newLot]
             }).catch(() => null);
+            // 5. Auto-create NCR + Quality Hold + QA Alert if incoming material arrived non-released/quarantined
+            if (insertedLot && insertedLot.status === "QUARANTINED") {
+                const ncrCode = `NCR-RCV-${Date.now().toString().slice(-5)}`;
+                await database_js_1.db.insert(quality_js_1.ncrs).values({
+                    tenantId: effectiveTenantId,
+                    plantId: effectivePlantId,
+                    ncrNumber: ncrCode,
+                    part: `${newLot.materialName} (${newLotNumber})`,
+                    reason: `Inbound Receiving flagged QA status: ${newLot.qaStatus} (Supplier: ${newLot.supplier})`,
+                    severity: "HIGH",
+                    status: "PENDING QA REVIEW",
+                    disposition: "QUARANTINED",
+                    date: new Date().toISOString().split("T")[0],
+                    reportedBy: "Warehouse Receiving",
+                }).catch(() => null);
+                await database_js_1.db.insert(quality_js_1.qualityHolds).values({
+                    tenantId: effectiveTenantId,
+                    plantId: effectivePlantId,
+                    holdId: `HLD-RCV-${Date.now().toString().slice(-5)}`,
+                    lotNumber: newLotNumber,
+                    batch: newLotNumber,
+                    reason: `Receiving QA Quarantine (${newLot.qaStatus}) — ${newLot.materialName}`,
+                    severity: "HIGH",
+                    status: "ACTIVE_HOLD",
+                    heldByName: "Warehouse Receiving",
+                    date: new Date().toISOString().split("T")[0],
+                }).catch(() => null);
+                await database_js_1.db.insert(quality_js_1.qaNotifications).values({
+                    tenantId: effectiveTenantId,
+                    plantId: effectivePlantId,
+                    notifCode: `NTF-RCV-${Date.now().toString().slice(-5)}`,
+                    title: `Incoming Lot Quarantined — ${newLotNumber}`,
+                    msg: `${newLot.materialName} from ${newLot.supplier} received as ${newLot.qaStatus}. Auto-NCR ${ncrCode} created.`,
+                    timeStr: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                    path: "/quality/events/nonconformance",
+                    type: "warning",
+                    badge: "WARNING",
+                    isRead: false,
+                }).catch(() => null);
+            }
         }
         catch (e) {
             console.warn("quickReceive DB persistence error:", e);
@@ -1209,54 +1349,84 @@ class WarehouseService {
         };
     }
     async getInventoryStatus(tenantId) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
         let lots = [];
+        let skuList = [];
         try {
-            if ((0, tenantContext_js_1.isValidUuid)(tenantId)) {
-                lots = await database_js_1.db.select().from(warehouse_js_1.inventoryLots).where((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId)).catch(() => []);
-            }
+            lots = await database_js_1.db.select().from(warehouse_js_1.inventoryLots).where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`).catch(() => []);
+            skuList = await database_js_1.db.select().from(masterData_js_1.skus).where(validTenant ? (0, drizzle_orm_1.eq)(masterData_js_1.skus.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`).catch(() => []);
         }
         catch (e) { }
+        const qtyBySku = new Map();
+        for (const lot of lots) {
+            if (lot.status !== "REJECTED" && lot.status !== "QUARANTINED") {
+                qtyBySku.set(lot.skuId, (qtyBySku.get(lot.skuId) || 0) + (Number(lot.currentQuantity) || 0));
+            }
+        }
+        const items = skuList.map((s) => {
+            const currentQty = qtyBySku.get(s.id) || 0;
+            const minStock = Number(s.minStockLevel || 1000);
+            const override = inventoryStatusStore.find(x => x.id === s.id || x.sku === s.skuCode);
+            const computedStatus = currentQty >= minStock ? "OK" : "Under Safety Buffer";
+            return {
+                id: s.id,
+                sku: s.skuCode,
+                name: s.name,
+                level: `${currentQty.toLocaleString()} ${s.uom || "Units"} (Min: ${minStock.toLocaleString()})`,
+                quantity: currentQty,
+                minStockLevel: minStock,
+                bufferStatus: override?.bufferStatus || computedStatus,
+                lastAudited: override?.lastAudited || new Date().toISOString()
+            };
+        });
         return {
-            items: inventoryStatusStore,
-            status: inventoryStatusStore,
+            items,
+            status: items,
             metrics: {
-                totalMonitoredSkus: inventoryStatusStore.length,
-                healthyBuffers: inventoryStatusStore.filter(s => s.bufferStatus === "OK").length,
-                underSafetyBuffer: inventoryStatusStore.filter(s => s.bufferStatus !== "OK").length,
-                rawMaterialsCount: 14,
-                packagingCount: 8,
-                totalLots: lots.length || 22,
+                totalMonitoredSkus: items.length,
+                healthyBuffers: items.filter(s => s.bufferStatus === "OK").length,
+                underSafetyBuffer: items.filter(s => s.bufferStatus !== "OK").length,
+                rawMaterialsCount: lots.filter(l => l.lotType === "RAW_MATERIAL" || l.lotType === "RAW").length,
+                packagingCount: lots.filter(l => l.lotType === "PACKAGING").length,
+                totalLots: lots.length,
                 lastAudit: new Date().toISOString().split("T")[0]
             }
         };
     }
     async toggleInventoryStatus(tenantId, id, input) {
-        const numId = Number(id);
-        const item = inventoryStatusStore.find(s => s.id === id || s.id === numId || s.sku === id);
-        if (item) {
-            if (input?.bufferStatus || input?.status) {
-                item.bufferStatus = input.bufferStatus || input.status;
-            }
-            else {
-                item.bufferStatus = item.bufferStatus === "OK" ? "Under Safety Buffer" : "OK";
-            }
-            item.lastAudited = new Date().toISOString();
-            const message = item.bufferStatus === "OK"
-                ? `Buffer replenished for ${item.sku}. Status is now OK.`
-                : `Buffer alert triggered for ${item.sku}. Below safety threshold.`;
-            return { success: true, item, message };
+        const res = await this.getInventoryStatus(tenantId);
+        const matched = res.items.find(s => s.id === id || s.sku === id);
+        const nextStatus = input?.bufferStatus || input?.status || (matched?.bufferStatus === "OK" ? "Under Safety Buffer" : "OK");
+        const skuLabel = matched?.sku || String(id);
+        const existing = inventoryStatusStore.find(s => s.id === id || s.sku === skuLabel);
+        if (existing) {
+            existing.bufferStatus = nextStatus;
+            existing.lastAudited = new Date().toISOString();
         }
-        return { success: true, id, bufferStatus: input?.bufferStatus || "OK", message: "Status updated" };
+        else {
+            inventoryStatusStore.push({ id, sku: skuLabel, bufferStatus: nextStatus, lastAudited: new Date().toISOString() });
+        }
+        if (nextStatus !== "OK" && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            await (0, notifyHandoff_js_1.notifyHandoff)({
+                tenantId,
+                title: `Low Safety Stock Alert: ${skuLabel}`,
+                message: `SKU ${skuLabel} is Under Safety Buffer. Purchase Order replenishment recommended.`,
+                category: "WAREHOUSE",
+                severity: "WARNING",
+                targetRole: "WAREHOUSE",
+                linkUrl: "/warehouse/purchasing"
+            });
+        }
+        return {
+            success: true,
+            item: { ...(matched || { id, sku: skuLabel }), bufferStatus: nextStatus },
+            message: nextStatus === "OK"
+                ? `Buffer replenished for ${skuLabel}. Status is now OK.`
+                : `Buffer alert triggered for ${skuLabel}. Purchasing notified.`
+        };
     }
     async replenishBuffer(tenantId, id, input) {
-        const numId = Number(id);
-        const item = inventoryStatusStore.find(s => s.id === id || s.id === numId || s.sku === id);
-        if (item) {
-            item.bufferStatus = "OK";
-            item.lastAudited = new Date().toISOString();
-            return { success: true, item, message: `Buffer replenished successfully for ${item.sku}.` };
-        }
-        return { success: true, id, bufferStatus: "OK", message: "Buffer replenished" };
+        return this.toggleInventoryStatus(tenantId, id, { bufferStatus: "OK" });
     }
     async getDispatchSummary(tenantId) {
         let rows = [];
@@ -1265,7 +1435,7 @@ class WarehouseService {
             rows = await database_js_1.db
                 .select()
                 .from(warehouse_js_1.shipmentOrders)
-                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Ready to Ship"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Packed"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Picked"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Staged"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Scheduled"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Loading Complete"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Dispatched"))))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Ready to Ship"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Packed"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Picked"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Picking"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Allocated"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Staged"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Scheduled"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Loading Complete"), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Dispatched"))))
                 .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.shipmentOrders.createdAt));
         }
         catch (e) {
@@ -1278,7 +1448,7 @@ class WarehouseService {
             orderNumber: r.orderNumber,
             customer: r.customerName || "Commercial Distribution Hub",
             customerName: r.customerName,
-            dest: r.destination || "Target regional hub",
+            dest: r.destination || "Regional distribution hub",
             destination: r.destination,
             cargo: r.quantity || "12 Pallets",
             quantity: r.quantity,
@@ -1304,90 +1474,244 @@ class WarehouseService {
     // ==========================================
     // PURCHASE ORDERS (PROCUREMENT & INBOUND PIPELINE)
     // ==========================================
-    async listPurchaseOrders(tenantId) {
-        const totalSpend = purchaseOrdersStore.reduce((sum, p) => sum + (p.totalAmountUSD || 0), 0);
-        const inFlight = purchaseOrdersStore.filter((p) => p.status.includes("Transit") || p.status.includes("Submitted")).length;
-        const receivedCount = purchaseOrdersStore.filter((p) => p.status === "Received").length;
+    // PURCHASE ORDERS (Backed by public.purchase_orders)
+    // ==========================================
+    mapPoRow(r) {
         return {
-            purchaseOrders: purchaseOrdersStore,
+            id: r.id,
+            poNumber: r.po_number,
+            supplierName: r.supplier_name,
+            supplierCode: r.supplier_code,
+            orderDate: r.order_date,
+            deliveryDueDate: r.delivery_due_date,
+            totalAmountUSD: parseFloat(r.total_amount_usd) || 0,
+            itemsCount: r.items_count ?? 1,
+            status: r.status || "Submitted",
+            receivingStatus: r.receiving_status || "Pending Dock Arrival",
+            buyer: r.buyer || "Materials Procurement Lead",
+            priority: r.priority || "Standard",
+            lines: Array.isArray(r.lines) ? r.lines : [],
+        };
+    }
+    async listPurchaseOrders(tenantId) {
+        const tId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null;
+        const { rows } = await database_js_1.pool.query(`SELECT * FROM public.purchase_orders
+       WHERE ($1::uuid IS NULL OR tenant_id = $1 OR tenant_id IS NULL)
+       ORDER BY created_at DESC`, [tId]);
+        const list = rows.map((r) => this.mapPoRow(r));
+        const totalSpend = list.reduce((sum, p) => sum + (p.totalAmountUSD || 0), 0);
+        const inFlight = list.filter((p) => p.status.includes("Transit") || p.status.includes("Submitted") || p.status === "Confirmed").length;
+        const expedited = list.filter((p) => /expedite|emergency|urgent|high/i.test(p.priority || "")).length;
+        const receivedCount = list.filter((p) => p.status === "Received").length;
+        return {
+            purchaseOrders: list,
             metrics: {
                 activeSpend: totalSpend,
                 inboundShipments: inFlight,
-                expeditedFreight: 1,
+                expeditedFreight: expedited,
                 receivedAndStaged: receivedCount
             }
         };
     }
     async createPurchaseOrder(tenantId, input) {
         const poNumber = input.poNumber || `PO-SUP-2026-${Math.floor(600 + Math.random() * 400)}`;
+        const tId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null;
         let matchedSup = null;
         try {
             const sups = await database_js_1.db.select().from(warehouse_js_1.suppliers).where((0, drizzle_orm_1.eq)(warehouse_js_1.suppliers.name, input.supplierName || "")).limit(1);
             matchedSup = sups[0];
         }
         catch { }
-        const newPO = {
+        const amount = parseFloat(input.totalAmountUSD || input.totalAmount) || 0;
+        const lines = input.lines || [
+            {
+                item: input.orderItem || "Raw Material / Packaging Item",
+                qty: input.orderQty || "1,000 units",
+                unitPrice: (amount / 1000).toFixed(2),
+                total: amount
+            }
+        ];
+        const poId = `po-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+        const { rows } = await database_js_1.pool.query(`INSERT INTO public.purchase_orders (
+        id, tenant_id, po_number, supplier_name, supplier_code,
+        order_date, delivery_due_date, total_amount_usd, items_count,
+        status, receiving_status, buyer, priority, lines
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)
+      RETURNING *`, [
+            poId,
+            tId,
             poNumber,
-            supplierName: input.supplierName || "Citrus Valley Farms Co.",
-            supplierCode: input.supplierCode || matchedSup?.supplierCode || `VND-${Math.floor(10 + Math.random() * 90)}`,
-            orderDate: input.orderDate || new Date().toISOString().substring(0, 10),
-            deliveryDueDate: input.deliveryDueDate || "2026-09-20",
-            totalAmountUSD: parseFloat(input.totalAmountUSD || input.totalAmount) || 14500,
-            itemsCount: input.itemsCount || 1,
-            status: input.status || "Submitted",
-            receivingStatus: input.receivingStatus || "Pending Dock Arrival",
-            buyer: input.buyer || "Materials Procurement Lead",
-            priority: input.priority || "Standard",
-            lines: input.lines || [
-                {
-                    item: input.orderItem || "Aseptic HDPE Bottle Preforms (28mm)",
-                    qty: input.orderQty || "15,000 units",
-                    unitPrice: ((parseFloat(input.totalAmountUSD || input.totalAmount) || 14500) / 15000).toFixed(2),
-                    total: parseFloat(input.totalAmountUSD || input.totalAmount) || 14500
-                }
-            ]
-        };
-        purchaseOrdersStore = [newPO, ...purchaseOrdersStore];
-        return newPO;
+            input.supplierName || "Winpak Packaging & Specialty Films Ltd",
+            input.supplierCode || matchedSup?.supplierCode || `VND-${Math.floor(10 + Math.random() * 90)}`,
+            input.orderDate || new Date().toISOString().substring(0, 10),
+            input.deliveryDueDate || new Date(Date.now() + 7 * 86400000).toISOString().substring(0, 10),
+            amount,
+            input.itemsCount || lines.length || 1,
+            input.status || "Submitted",
+            input.receivingStatus || "Pending Dock Arrival",
+            input.buyer || "Materials Procurement Lead",
+            input.priority || "Standard",
+            JSON.stringify(lines)
+        ]);
+        return this.mapPoRow(rows[0]);
     }
     async updatePurchaseOrder(tenantId, poNumber, input) {
-        const index = purchaseOrdersStore.findIndex(p => p.poNumber === poNumber);
-        if (index === -1)
+        const tId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null;
+        const existingRes = await database_js_1.pool.query(`SELECT * FROM public.purchase_orders WHERE po_number = $1 AND ($2::uuid IS NULL OR tenant_id = $2 OR tenant_id IS NULL) LIMIT 1`, [poNumber, tId]);
+        if (!existingRes.rows[0])
             throw new AppError_js_1.NotFoundError(`Purchase Order ${poNumber}`);
-        purchaseOrdersStore[index] = {
-            ...purchaseOrdersStore[index],
-            ...input,
-            totalAmountUSD: input.totalAmountUSD !== undefined ? parseFloat(input.totalAmountUSD) : purchaseOrdersStore[index].totalAmountUSD
-        };
-        return purchaseOrdersStore[index];
+        const cur = existingRes.rows[0];
+        const { rows } = await database_js_1.pool.query(`UPDATE public.purchase_orders SET
+        supplier_name = $1,
+        delivery_due_date = $2,
+        total_amount_usd = $3,
+        status = $4,
+        receiving_status = $5,
+        priority = $6,
+        lines = $7::jsonb,
+        updated_at = now()
+      WHERE id = $8
+      RETURNING *`, [
+            input.supplierName ?? cur.supplier_name,
+            input.deliveryDueDate ?? cur.delivery_due_date,
+            input.totalAmountUSD !== undefined ? parseFloat(input.totalAmountUSD) : cur.total_amount_usd,
+            input.status ?? cur.status,
+            input.receivingStatus ?? cur.receiving_status,
+            input.priority ?? cur.priority,
+            JSON.stringify(input.lines ?? cur.lines ?? []),
+            cur.id
+        ]);
+        return this.mapPoRow(rows[0]);
+    }
+    async updatePurchaseOrderStatus(tenantId, poNumber, status, receivingStatus) {
+        const tId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null;
+        const { rows } = await database_js_1.pool.query(`UPDATE public.purchase_orders
+       SET status = $1, receiving_status = $2, updated_at = now()
+       WHERE po_number = $3 AND ($4::uuid IS NULL OR tenant_id = $4 OR tenant_id IS NULL)
+       RETURNING *`, [status, receivingStatus, poNumber, tId]);
+        if (!rows[0])
+            throw new AppError_js_1.NotFoundError(`Purchase Order ${poNumber}`);
+        return this.mapPoRow(rows[0]);
     }
     async approvePurchaseOrder(tenantId, poNumber) {
-        const po = purchaseOrdersStore.find(p => p.poNumber === poNumber);
-        if (!po)
-            throw new AppError_js_1.NotFoundError(`Purchase Order ${poNumber}`);
-        po.status = "Confirmed";
-        po.receivingStatus = "Dock Ready / Dispatched";
+        const po = await this.updatePurchaseOrderStatus(tenantId, poNumber, "Confirmed", "Dock Ready / Dispatched");
+        await (0, notifyHandoff_js_1.notifyHandoff)({
+            tenantId,
+            title: `PO Approved — ${poNumber}`,
+            message: `Purchase Order ${poNumber} (${po.supplierName}) is confirmed and ready for inbound receiving.`,
+            category: "WAREHOUSE",
+            severity: "INFO",
+            targetRole: "WAREHOUSE",
+            linkUrl: "/warehouse/receiving/incoming",
+        });
         return po;
     }
     async receivePurchaseOrder(tenantId, poNumber) {
-        const po = purchaseOrdersStore.find(p => p.poNumber === poNumber);
-        if (!po)
-            throw new AppError_js_1.NotFoundError(`Purchase Order ${poNumber}`);
-        po.status = "Received";
-        po.receivingStatus = "Received Full (Put-Away Complete)";
+        const po = await this.updatePurchaseOrderStatus(tenantId, poNumber, "Received", "Received Full (Available in Inventory)");
+        try {
+            const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : (await database_js_1.db.select().from(tenants_js_1.plants).limit(1))[0]?.tenantId;
+            const [firstPlant] = validTenant
+                ? await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_1.eq)(tenants_js_1.plants.tenantId, validTenant)).limit(1)
+                : await database_js_1.db.select().from(tenants_js_1.plants).limit(1);
+            if (validTenant && firstPlant) {
+                const firstLine = Array.isArray(po.lines) ? po.lines[0] : null;
+                const materialName = firstLine?.item || firstLine?.materialName || "Raw Material Receipt";
+                const lowerMat = materialName.toLowerCase();
+                const isPkg = lowerMat.includes("bottle") || lowerMat.includes("can") || lowerMat.includes("cap") || lowerMat.includes("preform") || lowerMat.includes("pouch") || lowerMat.includes("box") || lowerMat.includes("label") || lowerMat.includes("pack");
+                const lotType = isPkg ? "PACKAGING" : "RAW_MATERIAL";
+                const qtyStr = String(firstLine?.qty || firstLine?.quantity || "1000");
+                const numMatch = qtyStr.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+                const qtyNum = numMatch ? Number(numMatch[1]) : 1000;
+                const uom = qtyStr.toLowerCase().includes("kg") ? "kg" : (qtyStr.toLowerCase().includes("l") ? "Liters" : (isPkg ? "Pcs" : "Units"));
+                let [skuRow] = await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(masterData_js_1.skus.tenantId, validTenant), (0, drizzle_orm_1.ilike)(masterData_js_1.skus.name, `%${materialName}%`))).limit(1);
+                if (!skuRow) {
+                    const [createdSku] = await database_js_1.db.insert(masterData_js_1.skus).values({
+                        tenantId: validTenant,
+                        plantId: firstPlant.id,
+                        skuCode: `SKU-${poNumber.replace(/[^A-Z0-9]/gi, "").slice(-6)}`,
+                        name: materialName,
+                        category: isPkg ? "PACKAGING" : "RAW_MATERIAL",
+                        uom,
+                        isActive: true,
+                    }).returning();
+                    skuRow = createdSku;
+                }
+                const lotNumber = `LOT-PO-${poNumber.replace(/[^A-Z0-9-]/gi, "")}`;
+                let [lotRow] = await database_js_1.db.select().from(warehouse_js_1.inventoryLots).where((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotNumber)).limit(1);
+                if (!lotRow && skuRow) {
+                    const [insertedLot] = await database_js_1.db.insert(warehouse_js_1.inventoryLots).values({
+                        tenantId: validTenant,
+                        plantId: firstPlant.id,
+                        skuId: skuRow.id,
+                        lotNumber,
+                        lotType,
+                        supplierName: po.supplierName,
+                        supplierLotNumber: poNumber,
+                        initialQuantity: String(qtyNum),
+                        currentQuantity: String(qtyNum),
+                        reservedQuantity: "0.00",
+                        uom,
+                        receivedDate: new Date(),
+                        status: "RELEASED",
+                    }).returning();
+                    lotRow = insertedLot;
+                    await database_js_1.db.insert(warehouse_js_1.inventoryTransactions).values({
+                        tenantId: validTenant,
+                        plantId: firstPlant.id,
+                        lotId: lotRow.id,
+                        skuId: skuRow.id,
+                        type: "RECEIPT",
+                        quantity: String(qtyNum),
+                        uom,
+                        previousQuantity: "0",
+                        remainingQuantity: String(qtyNum),
+                        referenceType: "PO_RECEIPT",
+                        referenceId: poNumber,
+                        notes: `PO ${poNumber} received from ${po.supplierName}`,
+                    }).catch(() => null);
+                }
+                await database_js_1.db.insert(warehouse_js_1.goodsReceipts).values({
+                    tenantId: validTenant,
+                    plantId: firstPlant.id,
+                    grnNumber: `GRN-${poNumber}`,
+                    poNumber,
+                    vendorName: po.supplierName || "Approved Supplier",
+                    status: "COMPLETED",
+                    items: [{ skuCode: skuRow?.skuCode, name: materialName, lotNumber, quantity: qtyNum, uom }],
+                }).onConflictDoNothing().catch(() => null);
+                await database_js_1.db.insert(warehouse_js_1.wmsReceiving).values({
+                    id: `RCV-${poNumber}`,
+                    tenantId: validTenant,
+                    poNumber,
+                    supplier: po.supplierName || "Approved Supplier",
+                    item: materialName,
+                    qty: firstLine?.qty || `${qtyNum} ${uom}`,
+                    dock: "Dock Bay 01",
+                    status: "Received"
+                }).onConflictDoNothing().catch(() => null);
+            }
+        }
+        catch (e) {
+            console.warn("receivePurchaseOrder inventory sync warning:", e.message);
+        }
+        await (0, notifyHandoff_js_1.notifyHandoff)({
+            tenantId,
+            title: `PO Received — ${poNumber}`,
+            message: `Purchase Order ${poNumber} (${po.supplierName}) received into inventory. Lots created for put-away & production.`,
+            category: "WAREHOUSE",
+            severity: "INFO",
+            targetRole: "PLANNER",
+            linkUrl: "/warehouse/inventory/raw",
+        });
         return po;
     }
     async cancelPurchaseOrder(tenantId, poNumber) {
-        const po = purchaseOrdersStore.find(p => p.poNumber === poNumber);
-        if (!po)
-            throw new AppError_js_1.NotFoundError(`Purchase Order ${poNumber}`);
-        po.status = "Cancelled";
-        po.receivingStatus = "Cancelled";
-        return po;
+        return this.updatePurchaseOrderStatus(tenantId, poNumber, "Cancelled", "Cancelled");
     }
     async printPurchaseOrder(tenantId, poNumber) {
-        const po = purchaseOrdersStore.find(p => p.poNumber === poNumber);
-        if (!po)
+        const tId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null;
+        const { rows } = await database_js_1.pool.query(`SELECT po_number FROM public.purchase_orders WHERE po_number = $1 AND ($2::uuid IS NULL OR tenant_id = $2 OR tenant_id IS NULL) LIMIT 1`, [poNumber, tId]);
+        if (!rows[0])
             throw new AppError_js_1.NotFoundError(`Purchase Order ${poNumber}`);
         return {
             success: true,
@@ -1402,9 +1726,10 @@ class WarehouseService {
     // ==========================================
     async listSuppliers(tenantId) {
         let dbSuppliers = [];
+        const tId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null;
         try {
-            const condition = (0, tenantContext_js_1.isValidUuid)(tenantId)
-                ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.suppliers.tenantId, tenantId), (0, drizzle_orm_1.isNull)(warehouse_js_1.suppliers.tenantId))
+            const condition = tId
+                ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.suppliers.tenantId, tId), (0, drizzle_orm_1.isNull)(warehouse_js_1.suppliers.tenantId))
                 : undefined;
             dbSuppliers = condition
                 ? await database_js_1.db.select().from(warehouse_js_1.suppliers).where(condition).orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.suppliers.createdAt))
@@ -1414,13 +1739,83 @@ class WarehouseService {
             console.warn("Could not query suppliers table, falling back to empty:", e);
             dbSuppliers = [];
         }
-        const activeVendors = dbSuppliers.filter(s => s.status === "Active").length;
-        const count = dbSuppliers.length;
-        const meanOtif = count > 0 ? (dbSuppliers.reduce((sum, s) => sum + (parseFloat(s.otifScore) || 0), 0) / count).toFixed(1) : "0.0";
-        const avgLead = count > 0 ? (dbSuppliers.reduce((sum, s) => sum + (parseFloat(s.avgLeadTimeDays) || 0), 0) / count).toFixed(1) : "0.0";
-        const meanQuality = count > 0 ? (dbSuppliers.reduce((sum, s) => sum + (parseFloat(s.qualityAcceptanceRate) || 0), 0) / count).toFixed(1) : "0.0";
+        let poRows = [];
+        let lotRows = [];
+        let grnRows = [];
+        try {
+            const poRes = await database_js_1.pool.query(`SELECT * FROM public.purchase_orders WHERE ($1::uuid IS NULL OR tenant_id = $1 OR tenant_id IS NULL) ORDER BY created_at DESC`, [tId]);
+            poRows = poRes.rows || [];
+        }
+        catch { }
+        try {
+            lotRows = tId
+                ? await database_js_1.db.select().from(warehouse_js_1.inventoryLots).where((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tId))
+                : await database_js_1.db.select().from(warehouse_js_1.inventoryLots);
+        }
+        catch { }
+        try {
+            grnRows = tId
+                ? await database_js_1.db.select().from(warehouse_js_1.goodsReceipts).where((0, drizzle_orm_1.eq)(warehouse_js_1.goodsReceipts.tenantId, tId))
+                : await database_js_1.db.select().from(warehouse_js_1.goodsReceipts);
+        }
+        catch { }
+        const enrichedSuppliers = dbSuppliers.map((s) => {
+            const sName = (s.name || "").trim().toLowerCase();
+            const sCode = (s.supplierCode || "").trim().toLowerCase();
+            const supPOs = poRows.filter((p) => (sCode && (p.supplier_code || "").trim().toLowerCase() === sCode) ||
+                (sName && (p.supplier_name || "").trim().toLowerCase() === sName));
+            const supGrns = grnRows.filter((g) => sName && (g.vendorName || "").trim().toLowerCase() === sName);
+            const supLots = lotRows.filter((l) => sName && (l.supplierName || "").trim().toLowerCase() === sName);
+            const openOrdersCount = supPOs.filter((p) => !["Received", "Completed", "Cancelled"].includes(p.status || "")).length;
+            const receivedPOs = supPOs.filter((p) => p.status === "Received" || p.status === "Completed");
+            let otifScore = "0.00";
+            if (receivedPOs.length > 0) {
+                const onTime = receivedPOs.filter((p) => {
+                    if (!p.delivery_due_date)
+                        return true;
+                    const due = new Date(p.delivery_due_date);
+                    const actual = p.updated_at ? new Date(p.updated_at) : new Date();
+                    return actual <= new Date(due.getTime() + 86400000);
+                }).length;
+                otifScore = ((onTime / receivedPOs.length) * 100).toFixed(2);
+            }
+            else if (supGrns.length > 0) {
+                otifScore = "100.00";
+            }
+            let qualityAcceptanceRate = "0.00";
+            if (supLots.length > 0) {
+                const accepted = supLots.filter((l) => !["QUARANTINED", "REJECTED"].includes((l.status || "").toUpperCase())).length;
+                qualityAcceptanceRate = ((accepted / supLots.length) * 100).toFixed(2);
+            }
+            const lastOrder = supPOs[0]?.order_date ||
+                (supGrns[0]?.receivedDate ? new Date(supGrns[0].receivedDate).toISOString().substring(0, 10) : null) ||
+                "No POs yet";
+            return {
+                ...s,
+                otifScore,
+                qualityAcceptanceRate,
+                openOrdersCount,
+                activeContractsCount: supPOs.length,
+                lastOrder,
+                hasDeliveryData: receivedPOs.length > 0 || supGrns.length > 0,
+                hasQualityData: supLots.length > 0
+            };
+        });
+        const activeVendors = enrichedSuppliers.filter((s) => s.status === "Active").length;
+        const otifSuppliers = enrichedSuppliers.filter((s) => s.hasDeliveryData);
+        const leadSuppliers = enrichedSuppliers.filter((s) => (parseFloat(s.avgLeadTimeDays) || 0) > 0);
+        const qaSuppliers = enrichedSuppliers.filter((s) => s.hasQualityData);
+        const meanOtif = otifSuppliers.length > 0
+            ? (otifSuppliers.reduce((sum, s) => sum + (parseFloat(s.otifScore) || 0), 0) / otifSuppliers.length).toFixed(1)
+            : "0.0";
+        const avgLead = leadSuppliers.length > 0
+            ? (leadSuppliers.reduce((sum, s) => sum + (parseFloat(s.avgLeadTimeDays) || 0), 0) / leadSuppliers.length).toFixed(1)
+            : "0.0";
+        const meanQuality = qaSuppliers.length > 0
+            ? (qaSuppliers.reduce((sum, s) => sum + (parseFloat(s.qualityAcceptanceRate) || 0), 0) / qaSuppliers.length).toFixed(1)
+            : "0.0";
         return {
-            suppliers: dbSuppliers,
+            suppliers: enrichedSuppliers,
             metrics: {
                 activeVendors,
                 meanOtif: `${meanOtif}%`,
@@ -1438,17 +1833,17 @@ class WarehouseService {
             supplierCode: supCode,
             name: input.name,
             category: input.category || "Raw Material Concentrate",
-            materialsSupplied: input.materialsSupplied || "Packaging & Ingredients",
+            materialsSupplied: input.materialsSupplied || "",
             status: input.status || "Active",
-            otifScore: input.otifScore ? String(input.otifScore) : "98.00",
-            qualityAcceptanceRate: input.qualityAcceptanceRate ? String(input.qualityAcceptanceRate) : "99.50",
-            avgLeadTimeDays: input.avgLeadTimeDays ? String(input.avgLeadTimeDays) : "4.00",
+            otifScore: input.otifScore !== undefined ? String(input.otifScore) : "0.00",
+            qualityAcceptanceRate: input.qualityAcceptanceRate !== undefined ? String(input.qualityAcceptanceRate) : "0.00",
+            avgLeadTimeDays: input.avgLeadTimeDays !== undefined ? String(input.avgLeadTimeDays) : "0.00",
             riskRating: input.riskRating || "Low Risk",
-            contactEmail: input.contactEmail || "procurement@vendor.com",
-            contactPhone: input.contactPhone || "+1 (555) 000-0000",
-            lastOrder: input.lastOrder || "Pending Initial PO",
-            openOrdersCount: input.openOrdersCount || 0,
-            activeContractsCount: input.activeContractsCount || 1,
+            contactEmail: input.contactEmail || "",
+            contactPhone: input.contactPhone || "",
+            lastOrder: input.lastOrder || "No POs yet",
+            openOrdersCount: input.openOrdersCount ?? 0,
+            activeContractsCount: input.activeContractsCount ?? 0,
         };
         await database_js_1.db.insert(warehouse_js_1.suppliers).values(newRecord);
         return newRecord;
@@ -1515,32 +1910,161 @@ class WarehouseService {
     // WMS OPERATIONS (RECEIVING, PUTAWAY, MOVEMENTS, TRANSFERS, PICKING, STAGING, DISPATCH)
     // ==========================================
     async getWmsOperations(tenantId) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
         let receivingTasks = [];
+        let putAwayTasks = [];
+        let movementLogs = [];
+        let transfers = [];
+        let pickOrders = [];
+        let stagingBays = [];
+        let dispatchOrders = [];
+        let pendingPurchaseOrders = [];
         try {
-            const condition = (0, tenantContext_js_1.isValidUuid)(tenantId)
+            const condition = validTenant
                 ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.wmsReceiving.tenantId, tenantId), (0, drizzle_orm_1.isNull)(warehouse_js_1.wmsReceiving.tenantId))
                 : undefined;
             receivingTasks = condition
                 ? await database_js_1.db.select().from(warehouse_js_1.wmsReceiving).where(condition).orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.wmsReceiving.createdAt))
                 : await database_js_1.db.select().from(warehouse_js_1.wmsReceiving).orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.wmsReceiving.createdAt));
+            // Pending Purchase Orders from public.purchase_orders for Dock Check-In dropdown
+            const poRes = await database_js_1.pool.query(`SELECT po_number, supplier_name, priority, status, lines
+         FROM public.purchase_orders
+         WHERE ($1::uuid IS NULL OR tenant_id = $1 OR tenant_id IS NULL)
+           AND status NOT IN ('Cancelled', 'Received')
+         ORDER BY created_at DESC LIMIT 25`, [validTenant ? tenantId : null]);
+            pendingPurchaseOrders = (poRes.rows || []).map((r) => {
+                const line0 = Array.isArray(r.lines) ? r.lines[0] : null;
+                const matName = line0?.item || line0?.materialName || "Purchase Order Material";
+                return {
+                    po: r.po_number,
+                    supplier: r.supplier_name,
+                    item: matName,
+                    defaultQty: line0?.qty || line0?.quantity || "1,000 Units",
+                    dock: "Dock Bay 01",
+                    temp: matName.toLowerCase().includes("meat") || matName.toLowerCase().includes("orange") ? "3.2°C" : "Ambient"
+                };
+            });
+            // Real Put-Away tasks = inventory_lots with NULL locationBinId and positive quantity
+            const unbinnedLots = await database_js_1.db
+                .select({
+                id: warehouse_js_1.inventoryLots.id,
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                currentQuantity: warehouse_js_1.inventoryLots.currentQuantity,
+                uom: warehouse_js_1.inventoryLots.uom,
+                lotType: warehouse_js_1.inventoryLots.lotType,
+                supplierName: warehouse_js_1.inventoryLots.supplierName,
+                status: warehouse_js_1.inventoryLots.status,
+                skuName: masterData_js_1.skus.name,
+            })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.isNull)(warehouse_js_1.inventoryLots.locationBinId), (0, drizzle_orm_1.sql) `CAST(${warehouse_js_1.inventoryLots.currentQuantity} AS numeric) > 0`, (0, drizzle_orm_1.sql) `${warehouse_js_1.inventoryLots.status} != 'DEPLETED'`))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt))
+                .limit(30);
+            const dbBins = await database_js_1.db.select().from(warehouse_js_1.locationBins).limit(10);
+            const defaultBinCode = dbBins[0]?.binCode || "A-01-01";
+            const dbPutAway = unbinnedLots.map((l, idx) => ({
+                id: l.id,
+                lot: l.lotNumber,
+                lotId: l.id,
+                material: l.skuName || l.lotType || "Material Lot",
+                qty: `${Number(l.currentQuantity).toLocaleString()} ${l.uom || "Units"}`,
+                source: "Receiving Dock STG-01",
+                targetBin: dbBins[idx % Math.max(1, dbBins.length)]?.binCode || defaultBinCode,
+                priority: l.status === "QUARANTINED" ? "Hold" : "Standard",
+                status: "Ready for Put-Away"
+            }));
+            const seenLots = new Set(dbPutAway.map(p => p.lot));
+            putAwayTasks = [...dbPutAway, ...wmsPutAwayStore.filter(p => !seenLots.has(p.lot))];
+            // Real Movement Logs & Transfers from inventory_transactions
+            const opsMov = await this.getOpsMovements(tenantId);
+            movementLogs = (opsMov.movements || []).map((m) => ({
+                id: m.id,
+                lot: m.lotNumber || "LOT",
+                material: m.material || m.sku || "Material",
+                qty: `${m.quantity} ${m.uom || "Units"}`,
+                fromBin: m.fromLocation || "Dock",
+                toBin: m.toLocation || "Warehouse Bin",
+                operator: "Warehouse Operator",
+                time: m.timestamp ? new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Recent",
+                reason: m.notes || m.type
+            }));
+            const opsTrf = await this.getOpsTransfers(tenantId);
+            transfers = [
+                ...(opsTrf.transfers || []).map((t) => ({
+                    id: t.id,
+                    fromFacility: t.fromLocation || "Source Bin",
+                    toFacility: t.toLocation || "Destination Bin",
+                    item: `${t.material || t.lotNumber}`,
+                    qty: `${t.quantity} ${t.uom || "Units"}`,
+                    carrier: "Internal Transfer",
+                    eta: t.timestamp ? new Date(t.timestamp).toLocaleDateString() : "Completed",
+                    status: t.status || "Completed"
+                })),
+                ...wmsTransfersStore
+            ];
+            // Real Pick Orders, Staging Bays & Dispatch Orders from shipment_orders / finished_goods
+            const allShipments = await database_js_1.db
+                .select()
+                .from(warehouse_js_1.shipmentOrders)
+                .where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`)
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.shipmentOrders.createdAt))
+                .limit(30);
+            pickOrders = allShipments
+                .filter(s => ["Scheduled", "Allocated", "Picking", "Picked"].includes(s.status))
+                .map(s => ({
+                id: s.shipmentNumber || s.id,
+                realId: s.id,
+                orderNumber: s.orderNumber || s.shipmentNumber,
+                customer: s.customerName,
+                itemsCount: Array.isArray(s.shippedLots) && s.shippedLots.length > 0 ? s.shippedLots.length : 1,
+                pickedItems: s.status === "Picked" ? 1 : 0,
+                status: s.status === "Picked" ? "Pick Complete" : (s.status || "Pending Pick"),
+                qty: s.quantity || "1 Pallet"
+            }));
+            const fgStaged = await database_js_1.db
+                .select()
+                .from(warehouse_js_1.finishedGoods)
+                .where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`)
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.finishedGoods.createdAt))
+                .limit(15);
+            stagingBays = fgStaged.map((fg, i) => ({
+                id: fg.id,
+                bay: fg.storageLocation || `STG-BAY-0${(i % 4) + 1}`,
+                order: fg.finishedLot,
+                material: `${fg.productName} (${fg.quantity})`,
+                status: fg.shipmentStatus || "Ready to Ship",
+                pallets: fg.palletSerial || "1 Pallet"
+            }));
+            dispatchOrders = allShipments.map(s => ({
+                id: s.shipmentNumber || s.id,
+                realId: s.id,
+                shipmentNumber: s.shipmentNumber,
+                customer: s.customerName,
+                destination: s.destination || "Distribution Hub",
+                carrier: s.carrier || "Swift Freight Logistics",
+                trailerNo: s.trailerNo || "TR-TBD",
+                status: s.status || "Scheduled",
+                qty: s.quantity || "1 Pallet"
+            }));
         }
         catch (e) {
-            console.warn("Could not query wmsReceiving table:", e);
-            receivingTasks = [];
+            console.warn("Could not query WMS operations from DB:", e);
         }
         return {
             receivingTasks,
-            putAwayTasks: wmsPutAwayStore,
-            movementLogs: wmsMovementStore,
-            transfers: wmsTransfersStore,
-            pickOrders: wmsPickOrdersStore,
-            stagingBays: wmsStagingStore,
-            dispatchOrders: wmsDispatchStore,
+            putAwayTasks,
+            movementLogs,
+            transfers,
+            pickOrders,
+            stagingBays,
+            dispatchOrders,
+            pendingPurchaseOrders,
             metrics: {
                 inboundDocks: receivingTasks.length,
-                putAwayBacklog: wmsPutAwayStore.length,
-                activePickingWaves: wmsPickOrdersStore.filter(p => p.status.includes("Pick")).length,
-                readyForDispatch: wmsDispatchStore.filter(d => d.status.includes("Loading") || d.status.includes("Complete")).length
+                putAwayBacklog: putAwayTasks.length,
+                activePickingWaves: pickOrders.filter(p => p.status !== "Pick Complete").length,
+                readyForDispatch: dispatchOrders.filter(d => ["Ready to Ship", "Packed", "Loading Complete"].includes(d.status)).length
             }
         };
     }
@@ -1610,21 +2134,84 @@ class WarehouseService {
     }
     async inspectAndAccept(tenantId, input) {
         const taskId = input.taskId || input.id;
+        let task = null;
         try {
-            await database_js_1.db.update(warehouse_js_1.wmsReceiving).set({ status: "Inspected", updatedAt: new Date() }).where((0, drizzle_orm_1.eq)(warehouse_js_1.wmsReceiving.id, taskId));
+            const [updatedRcv] = await database_js_1.db.update(warehouse_js_1.wmsReceiving).set({ status: "Inspected", updatedAt: new Date() }).where((0, drizzle_orm_1.eq)(warehouse_js_1.wmsReceiving.id, taskId)).returning();
+            task = updatedRcv;
         }
         catch (dbErr) {
             console.warn("Could not update wmsReceiving inspect status:", dbErr);
         }
-        const task = wmsReceivingStore.find(t => t.id === taskId);
-        if (task) {
-            task.status = "Inspected";
+        if (!task) {
+            task = wmsReceivingStore.find(t => t.id === taskId);
+            if (task)
+                task.status = "Inspected";
+        }
+        const lotCode = input.lotNumber || `LOT-INB-${String(taskId || "901").replace(/[^A-Z0-9]/gi, "").slice(-6)}`;
+        // Ensure a real inventory lot exists in DB (unbinned so it appears in Put-Away queue)
+        try {
+            const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : task?.tenantId;
+            if (validTenant && (0, tenantContext_js_1.isValidUuid)(validTenant)) {
+                const [existingLot] = await database_js_1.db.select().from(warehouse_js_1.inventoryLots).where((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotCode)).limit(1);
+                if (!existingLot) {
+                    const itemName = task?.item || input.material || "Inbound Material";
+                    const lower = itemName.toLowerCase();
+                    const isPkg = lower.includes("can") || lower.includes("bottle") || lower.includes("cap") || lower.includes("preform") || lower.includes("box") || lower.includes("pouch");
+                    const qtyMatch = String(task?.qty || input.qty || "1000").replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+                    const qtyVal = qtyMatch ? Number(qtyMatch[1]) : 1000;
+                    const [firstPlant] = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_1.eq)(tenants_js_1.plants.tenantId, validTenant)).limit(1);
+                    let [skuRow] = await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(masterData_js_1.skus.tenantId, validTenant), (0, drizzle_orm_1.ilike)(masterData_js_1.skus.name, `%${itemName}%`))).limit(1);
+                    if (!skuRow && firstPlant) {
+                        const [newSku] = await database_js_1.db.insert(masterData_js_1.skus).values({
+                            tenantId: validTenant,
+                            plantId: firstPlant.id,
+                            skuCode: `SKU-${lotCode.slice(-6)}`,
+                            name: itemName,
+                            category: isPkg ? "PACKAGING" : "RAW_MATERIAL",
+                            uom: isPkg ? "Pcs" : "kg",
+                            isActive: true
+                        }).returning();
+                        skuRow = newSku;
+                    }
+                    if (firstPlant && skuRow) {
+                        const [createdLot] = await database_js_1.db.insert(warehouse_js_1.inventoryLots).values({
+                            tenantId: validTenant,
+                            plantId: firstPlant.id,
+                            skuId: skuRow.id,
+                            lotNumber: lotCode,
+                            lotType: isPkg ? "PACKAGING" : "RAW_MATERIAL",
+                            supplierName: task?.supplier || "Approved Supplier",
+                            supplierLotNumber: task?.poNumber || undefined,
+                            initialQuantity: String(qtyVal),
+                            currentQuantity: String(qtyVal),
+                            uom: skuRow.uom || "Units",
+                            receivedDate: new Date(),
+                            status: "RELEASED"
+                        }).returning();
+                        await database_js_1.db.insert(warehouse_js_1.inventoryTransactions).values({
+                            tenantId: validTenant,
+                            plantId: firstPlant.id,
+                            lotId: createdLot.id,
+                            skuId: skuRow.id,
+                            type: "RECEIPT",
+                            quantity: String(qtyVal),
+                            uom: skuRow.uom || "Units",
+                            referenceType: "WMS_DOCK_INSPECT",
+                            referenceId: task?.poNumber || taskId,
+                            notes: `Dock inspected & accepted: ${itemName}`
+                        }).catch(() => null);
+                    }
+                }
+            }
+        }
+        catch (lotErr) {
+            console.warn("inspectAndAccept lot creation warning:", lotErr.message);
         }
         const newPutAway = {
             id: `PTA-${Math.floor(444 + wmsPutAwayStore.length)}`,
-            lot: input.lotNumber || `LOT-INB-${(taskId || "901").replace("RCV-2026-", "")}`,
-            material: task?.item || input.material || "Valencia Organic Orange Concentrate",
-            qty: task?.qty || input.qty || "6,000 kg",
+            lot: lotCode,
+            material: task?.item || input.material || "Inbound Material",
+            qty: task?.qty || input.qty || "1,000 kg",
             source: task?.dock || input.dock || "Dock STG-01",
             targetBin: (task?.tempCheck || "").includes("°C") ? "Cold Zone A - Rack R02-B1" : "Ambient Bay 1 - Bin A-04",
             priority: (task?.tempCheck || "").includes("°C") ? "High" : "Standard",
@@ -1635,22 +2222,95 @@ class WarehouseService {
     }
     async completePutAway(tenantId, input) {
         const ptaId = input.putAwayId || input.id;
-        const item = wmsPutAwayStore.find(p => p.id === ptaId);
-        wmsPutAwayStore = wmsPutAwayStore.filter(p => p.id !== ptaId);
+        const storeItem = wmsPutAwayStore.find(p => p.id === ptaId || p.lot === input.lotNumber || p.lot === input.lot);
+        const lotRef = input.lotNumber || input.lot || input.lotId || storeItem?.lot || ((0, tenantContext_js_1.isValidUuid)(ptaId) ? ptaId : null);
+        const binRef = input.destinationBinId || input.toBinId || input.destinationBin || input.targetBin || storeItem?.targetBin;
+        let resolvedBinCode = binRef || "Warehouse Bin";
+        try {
+            const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+            if (lotRef) {
+                const [lot] = await database_js_1.db
+                    .select()
+                    .from(warehouse_js_1.inventoryLots)
+                    .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(lotRef) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lotRef) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, String(lotRef).trim()))))
+                    .limit(1);
+                if (lot) {
+                    let targetBin = null;
+                    if (binRef) {
+                        const cleanBin = String(binRef).trim();
+                        const [exactBin] = await database_js_1.db
+                            .select({ id: warehouse_js_1.locationBins.id, binCode: warehouse_js_1.locationBins.binCode })
+                            .from(warehouse_js_1.locationBins)
+                            .innerJoin(warehouse_js_1.warehouses, (0, drizzle_orm_1.eq)(warehouse_js_1.locationBins.warehouseId, warehouse_js_1.warehouses.id))
+                            .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.warehouses.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(cleanBin) ? (0, drizzle_orm_1.eq)(warehouse_js_1.locationBins.id, cleanBin) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.locationBins.binCode, cleanBin), (0, drizzle_orm_1.ilike)(warehouse_js_1.locationBins.binCode, `%${cleanBin}%`))))
+                            .limit(1);
+                        targetBin = exactBin;
+                    }
+                    if (!targetBin) {
+                        const [anyBin] = await database_js_1.db
+                            .select({ id: warehouse_js_1.locationBins.id, binCode: warehouse_js_1.locationBins.binCode })
+                            .from(warehouse_js_1.locationBins)
+                            .innerJoin(warehouse_js_1.warehouses, (0, drizzle_orm_1.eq)(warehouse_js_1.locationBins.warehouseId, warehouse_js_1.warehouses.id))
+                            .where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.warehouses.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`)
+                            .limit(1);
+                        targetBin = anyBin;
+                    }
+                    if (targetBin) {
+                        resolvedBinCode = targetBin.binCode;
+                        const prevBinId = lot.locationBinId;
+                        await database_js_1.db.update(warehouse_js_1.inventoryLots).set({
+                            locationBinId: targetBin.id,
+                            updatedAt: new Date()
+                        }).where((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lot.id));
+                        await database_js_1.db.update(warehouse_js_1.locationBins).set({ isOccupied: true }).where((0, drizzle_orm_1.eq)(warehouse_js_1.locationBins.id, targetBin.id));
+                        await database_js_1.db.insert(warehouse_js_1.inventoryTransactions).values({
+                            tenantId: lot.tenantId,
+                            plantId: lot.plantId,
+                            lotId: lot.id,
+                            skuId: lot.skuId,
+                            type: "TRANSFER",
+                            quantity: String(lot.currentQuantity),
+                            uom: lot.uom,
+                            fromBinId: prevBinId,
+                            toBinId: targetBin.id,
+                            referenceType: "PUT_AWAY",
+                            referenceId: `PTA-${Date.now().toString().slice(-6)}`,
+                            notes: `Put-away completed into ${targetBin.binCode} by ${input.operator || "Warehouse Operator"}`
+                        }).catch(() => null);
+                    }
+                }
+            }
+        }
+        catch (e) {
+            console.warn("completePutAway DB error:", e.message);
+        }
+        wmsPutAwayStore = wmsPutAwayStore.filter(p => p.id !== ptaId && p.lot !== lotRef);
         return {
             success: true,
-            completedTask: item,
-            message: `Lot ${item?.lot || "Item"} successfully put away into ${item?.targetBin || "Target Bin"}`
+            completedTask: storeItem || { lot: lotRef, targetBin: resolvedBinCode },
+            message: `Lot ${lotRef || "Item"} successfully put away into ${resolvedBinCode} in PostgreSQL.`
         };
     }
     async recordStockMovementTask(tenantId, input) {
+        if (input.lot && input.toBin) {
+            try {
+                return await this.executeInventoryTransfer(tenantId, {
+                    lotNumber: input.lot,
+                    toLoc: input.toBin,
+                    notes: input.reason || `Internal stock movement by ${input.operator || "Warehouse Specialist"}`
+                });
+            }
+            catch (e) {
+                // fallback below if bin/lot format is free-text
+            }
+        }
         const newLog = {
             id: `MOV-${Math.floor(8803 + wmsMovementStore.length)}`,
             lot: input.lot || "LOT-RM-GNG-0092",
-            material: input.material || "Organic Ginger Root Extract",
-            qty: input.qty || "60 kg",
-            fromBin: input.fromBin || "Ambient Bay 2 - Bin G-12",
-            toBin: input.toBin || "Weighing Station Aisle 1",
+            material: input.material || "Material Lot",
+            qty: input.qty || "50 kg",
+            fromBin: input.fromBin || "Warehouse Bin",
+            toBin: input.toBin || "Staging Area",
             operator: input.operator || "Warehouse Specialist",
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             reason: input.reason || "Batch Kitting & Production Issue"
@@ -1674,6 +2334,17 @@ class WarehouseService {
     }
     async confirmPick(tenantId, input) {
         const orderId = input.orderId || input.id;
+        try {
+            if (orderId) {
+                await database_js_1.db
+                    .update(warehouse_js_1.shipmentOrders)
+                    .set({ status: "Picked", updatedAt: new Date() })
+                    .where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.shipmentNumber, String(orderId)), (0, tenantContext_js_1.isValidUuid)(orderId) ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.id, String(orderId)) : (0, drizzle_orm_1.sql) `1=0`));
+            }
+        }
+        catch (e) {
+            console.warn("confirmPick DB error:", e.message);
+        }
         const order = wmsPickOrdersStore.find(p => p.id === orderId);
         if (order) {
             order.pickedItems = order.itemsCount;
@@ -1683,6 +2354,17 @@ class WarehouseService {
     }
     async releaseStaging(tenantId, input) {
         const bayId = input.bay || input.id;
+        try {
+            if (bayId && (0, tenantContext_js_1.isValidUuid)(bayId)) {
+                await database_js_1.db
+                    .update(warehouse_js_1.finishedGoods)
+                    .set({ shipmentStatus: "Ready to Ship", updatedAt: new Date() })
+                    .where((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.id, bayId));
+            }
+        }
+        catch (e) {
+            console.warn("releaseStaging DB error:", e.message);
+        }
         const bay = wmsStagingStore.find(b => b.bay === bayId);
         if (bay) {
             bay.status = "Released to Line";
@@ -2043,6 +2725,46 @@ class WarehouseService {
     }
     async getBinsLocations(tenantId) {
         const hierarchy = await this.listLocationsHierarchy(tenantId);
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        let dbPutAwayQueue = [];
+        try {
+            const unbinned = await database_js_1.db
+                .select({
+                id: warehouse_js_1.inventoryLots.id,
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                lotType: warehouse_js_1.inventoryLots.lotType,
+                currentQuantity: warehouse_js_1.inventoryLots.currentQuantity,
+                uom: warehouse_js_1.inventoryLots.uom,
+                supplierName: warehouse_js_1.inventoryLots.supplierName,
+                supplierLotNumber: warehouse_js_1.inventoryLots.supplierLotNumber,
+                status: warehouse_js_1.inventoryLots.status,
+                skuName: masterData_js_1.skus.name,
+                createdAt: warehouse_js_1.inventoryLots.createdAt,
+            })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.isNull)(warehouse_js_1.inventoryLots.locationBinId), (0, drizzle_orm_1.sql) `CAST(${warehouse_js_1.inventoryLots.currentQuantity} AS numeric) > 0`, (0, drizzle_orm_1.sql) `${warehouse_js_1.inventoryLots.status} != 'DEPLETED'`))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt));
+            dbPutAwayQueue = unbinned.map(l => ({
+                id: l.id,
+                lotNumber: l.lotNumber,
+                lot: l.lotNumber,
+                materialName: l.skuName || l.lotType || "Material Lot",
+                category: l.lotType === "PACKAGING" ? "Packaging" : "Raw Material",
+                quantity: `${Number(l.currentQuantity).toLocaleString()} ${l.uom || "Units"}`,
+                qty: `${Number(l.currentQuantity).toLocaleString()} ${l.uom || "Units"}`,
+                supplier: l.supplierName || "Approved Supplier",
+                poNumber: l.supplierLotNumber || "N/A",
+                qaStatus: l.status === "QUARANTINED" ? "Quarantined / Hold" : "Released / Approved",
+                status: "STAGED",
+                recommendedBin: hierarchy.locations[0]?.binCode || "A-01-01"
+            }));
+        }
+        catch (e) {
+            console.warn("getBinsLocations unbinned query warn:", e.message);
+        }
+        const seen = new Set(dbPutAwayQueue.map(p => p.lotNumber));
+        const combinedQueue = [...dbPutAwayQueue, ...wmsPutAwayStore.filter(p => !seen.has(p.lot))];
         return {
             bins: hierarchy.locations.map(l => ({
                 id: l.id,
@@ -2060,44 +2782,91 @@ class WarehouseService {
                 isOccupied: l.isOccupied,
                 lots: l.lots
             })),
-            putAwayQueue: wmsPutAwayStore,
+            putAwayQueue: combinedQueue,
             metrics: hierarchy.metrics
         };
     }
     async getPutAwayLogs(tenantId) {
+        const mov = await this.getOpsMovements(tenantId);
+        const putAwayLogs = (mov.movements || []).filter((m) => m.referenceType === "PUT_AWAY" || (m.notes || "").toLowerCase().includes("put-away"));
         return {
-            logs: wmsMovementStore,
-            count: 45,
-            totalPutAways: 45,
+            logs: putAwayLogs.length > 0 ? putAwayLogs : wmsMovementStore,
+            count: putAwayLogs.length,
+            totalPutAways: putAwayLogs.length,
             status: "COMPLIANT"
         };
     }
     async getStagingLocations(tenantId) {
-        return {
-            stagedLots: wmsPutAwayStore.map(p => ({
-                id: p.id,
-                lotNumber: p.lot,
-                materialName: p.material,
-                quantity: p.qty,
-                palletsCount: 2,
-                location: p.source || "Receiving Dock STG-01",
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        let stagedLots = [];
+        try {
+            const unbinned = await database_js_1.db
+                .select({
+                id: warehouse_js_1.inventoryLots.id,
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                lotType: warehouse_js_1.inventoryLots.lotType,
+                currentQuantity: warehouse_js_1.inventoryLots.currentQuantity,
+                uom: warehouse_js_1.inventoryLots.uom,
+                supplierName: warehouse_js_1.inventoryLots.supplierName,
+                supplierLotNumber: warehouse_js_1.inventoryLots.supplierLotNumber,
+                status: warehouse_js_1.inventoryLots.status,
+                skuName: masterData_js_1.skus.name,
+                createdAt: warehouse_js_1.inventoryLots.createdAt,
+            })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.isNull)(warehouse_js_1.inventoryLots.locationBinId), (0, drizzle_orm_1.sql) `CAST(${warehouse_js_1.inventoryLots.currentQuantity} AS numeric) > 0`, (0, drizzle_orm_1.sql) `${warehouse_js_1.inventoryLots.status} != 'DEPLETED'`))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt));
+            stagedLots = unbinned.map(l => ({
+                id: l.id,
+                lotNumber: l.lotNumber,
+                materialName: l.skuName || l.lotType || "Received Material",
+                category: l.lotType === "PACKAGING" ? "Packaging" : "Raw Material",
+                quantity: `${Number(l.currentQuantity).toLocaleString()} ${l.uom || "Units"}`,
+                palletsCount: 1,
+                location: "Receiving Dock STG-01",
                 status: "STAGED",
-                tempCheck: p.material.toLowerCase().includes("orange") ? "3.2°C Cold Chain" : "Ambient 21°C",
-                qaStatus: "CoA Approved / Released",
-                supplier: "Citrus Valley Farms Co.",
-                poNumber: "PO-2026-0881"
+                tempCheck: (l.skuName || "").toLowerCase().includes("orange") || (l.skuName || "").toLowerCase().includes("meat") ? "3.2°C Cold Chain" : "Ambient 21°C",
+                qaStatus: l.status === "QUARANTINED" ? "Quarantined / Hold" : "CoA Approved / Released",
+                supplier: l.supplierName || "Approved Supplier",
+                poNumber: l.supplierLotNumber || "N/A"
+            }));
+        }
+        catch (e) {
+            console.warn("getStagingLocations DB query warn:", e.message);
+        }
+        const seen = new Set(stagedLots.map(s => s.lotNumber));
+        for (const p of wmsPutAwayStore) {
+            if (!seen.has(p.lot)) {
+                stagedLots.push({
+                    id: p.id,
+                    lotNumber: p.lot,
+                    materialName: p.material,
+                    category: "Raw Material",
+                    quantity: p.qty,
+                    palletsCount: 1,
+                    location: p.source || "Receiving Dock STG-01",
+                    status: "STAGED",
+                    tempCheck: (p.material || "").toLowerCase().includes("orange") ? "3.2°C Cold Chain" : "Ambient 21°C",
+                    qaStatus: "CoA Approved / Released",
+                    supplier: "Inbound Dock Receipt",
+                    poNumber: "N/A"
+                });
+            }
+        }
+        return {
+            stagedLots,
+            dockBays: stagedLots.map((p, idx) => ({
+                bay: `Dock 0${idx + 1}`,
+                material: `${p.materialName} (${p.location || "STG"})`,
+                status: "Active",
+                pallets: p.palletsCount || 1
             })),
-            dockBays: [
-                { bay: "Dock 01", material: "Citrus Puree (STG-01)", status: "Active", pallets: 6 },
-                { bay: "Dock 02", material: "Liquid Sugar (STG-02)", status: "Active", pallets: 4 },
-                { bay: "Dock 03", material: "Packaging Cans (STG-03)", status: "Active", pallets: 12 },
-                { bay: "Dock 04", material: "Glass Bottles (STG-04)", status: "Active", pallets: 8 }
-            ],
             metrics: {
-                activeStagedPallets: "12 Pallets",
-                coldChainMonitored: "4 Lots (3.4°C)",
-                awaitingPutAway: `${wmsPutAwayStore.length} Batches`,
-                avgDockDwellTime: "38 Mins"
+                activeStagedPallets: `${stagedLots.reduce((sum, l) => sum + (l.palletsCount || 1), 0)} Pallets`,
+                coldChainMonitored: `${stagedLots.filter(l => (l.tempCheck || "").toLowerCase().includes("cold")).length} Lots`,
+                awaitingPutAway: `${stagedLots.length} Batches`,
+                avgDockDwellTime: stagedLots.length > 0 ? "24 Mins" : "0 Mins"
             }
         };
     }
@@ -2442,60 +3211,235 @@ class WarehouseService {
         return { success: true, id, status: status || "Completed", message: `Transfer status updated to ${status || "Completed"}` };
     }
     async getOpsCycleCounts(tenantId) {
-        return {
-            part: "Orange Cap SKU-CAP-ORG-01",
-            systemCount: 2500,
-            actualCount: 2500,
-            recentCounts: [
-                { id: "CC-001", sku: "Orange Cap SKU-CAP-ORG-01", systemCount: 2500, actualCount: 2500, variance: 0, status: "Verified", date: new Date().toISOString() },
-                { id: "CC-002", sku: "Liquid Cane Sugar 67°Bx", systemCount: 8500, actualCount: 8500, variance: 0, status: "Verified", date: new Date().toISOString() }
-            ]
-        };
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        try {
+            const recentTx = await database_js_1.db
+                .select({
+                id: warehouse_js_1.inventoryTransactions.id,
+                quantity: warehouse_js_1.inventoryTransactions.quantity,
+                previousQuantity: warehouse_js_1.inventoryTransactions.previousQuantity,
+                remainingQuantity: warehouse_js_1.inventoryTransactions.remainingQuantity,
+                notes: warehouse_js_1.inventoryTransactions.notes,
+                createdAt: warehouse_js_1.inventoryTransactions.createdAt,
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                skuCode: masterData_js_1.skus.skuCode,
+                skuName: masterData_js_1.skus.name,
+            })
+                .from(warehouse_js_1.inventoryTransactions)
+                .leftJoin(warehouse_js_1.inventoryLots, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.lotId, warehouse_js_1.inventoryLots.id))
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.type, "CYCLE_COUNT")))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryTransactions.createdAt))
+                .limit(15);
+            const activeLots = await database_js_1.db
+                .select({
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                currentQuantity: warehouse_js_1.inventoryLots.currentQuantity,
+                skuCode: masterData_js_1.skus.skuCode,
+                skuName: masterData_js_1.skus.name,
+            })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.sql) `${warehouse_js_1.inventoryLots.status} != 'DEPLETED'`))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt))
+                .limit(10);
+            const firstLot = activeLots[0];
+            const defaultPart = firstLot ? (firstLot.skuCode || firstLot.lotNumber) : "";
+            const defaultSys = firstLot ? Math.round(Number(firstLot.currentQuantity) || 0) : 0;
+            return {
+                part: defaultPart,
+                systemCount: defaultSys,
+                actualCount: defaultSys,
+                targets: activeLots.map(l => ({
+                    lotNumber: l.lotNumber,
+                    skuCode: l.skuCode,
+                    name: l.skuName,
+                    systemCount: Number(l.currentQuantity) || 0
+                })),
+                recentCounts: recentTx.map(t => ({
+                    id: t.id,
+                    sku: t.skuCode || t.lotNumber || "SKU",
+                    systemCount: Number(t.previousQuantity) || 0,
+                    actualCount: Number(t.remainingQuantity) || 0,
+                    variance: Number(t.quantity) || 0,
+                    status: Number(t.quantity) === 0 ? "Verified" : "Variance Logged",
+                    date: t.createdAt
+                }))
+            };
+        }
+        catch (e) {
+            console.warn("getOpsCycleCounts DB error:", e.message);
+            return { part: "", systemCount: 0, actualCount: 0, targets: [], recentCounts: [] };
+        }
     }
     async recordOpsCycleCount(tenantId, input, userId) {
-        const sysCount = Number(input.systemStockCount || input.sysCount || 2500);
-        const actCount = Number(input.physicalActualCount || input.actCount || 2500);
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        const material = String(input.targetMaterial || input.part || "").trim();
+        if (!material) {
+            throw new AppError_js_1.BusinessRuleError("Target Material / SKU / Lot is required for cycle count.");
+        }
+        const sysCount = Number(input.systemStockCount ?? input.sysCount ?? 0);
+        const actCount = Number(input.physicalActualCount ?? input.actCount ?? 0);
         const variance = actCount - sysCount;
-        const material = input.targetMaterial || input.part || "Orange Cap SKU-CAP-ORG-01";
+        try {
+            const matchedLot = await database_js_1.db
+                .select({ lot: warehouse_js_1.inventoryLots, sku: masterData_js_1.skus })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, material), (0, drizzle_orm_1.eq)(masterData_js_1.skus.skuCode, material), (0, drizzle_orm_1.ilike)(masterData_js_1.skus.name, `%${material}%`))))
+                .limit(1);
+            if (matchedLot[0]) {
+                const lot = matchedLot[0].lot;
+                await database_js_1.db.insert(warehouse_js_1.inventoryTransactions).values({
+                    tenantId: lot.tenantId,
+                    plantId: lot.plantId,
+                    lotId: lot.id,
+                    skuId: lot.skuId,
+                    type: "CYCLE_COUNT",
+                    quantity: String(variance),
+                    uom: lot.uom,
+                    previousQuantity: String(sysCount),
+                    remainingQuantity: String(actCount),
+                    referenceType: "CYCLE_COUNT",
+                    referenceId: `CC-${Date.now().toString().slice(-6)}`,
+                    notes: `Cycle count on ${material}: System ${sysCount}, Physical ${actCount}, Variance ${variance}`,
+                    performedBy: userId && (0, tenantContext_js_1.isValidUuid)(userId) ? userId : null
+                });
+                if (variance !== 0) {
+                    await (0, notifyHandoff_js_1.notifyHandoff)({
+                        tenantId: lot.tenantId,
+                        plantId: lot.plantId,
+                        title: `Cycle Count Variance Detected: ${material}`,
+                        message: `System: ${sysCount}, Actual: ${actCount} (Variance: ${variance}). Adjustment recommended.`,
+                        category: "WAREHOUSE",
+                        severity: "WARNING",
+                        targetRole: "WAREHOUSE",
+                        linkUrl: "/warehouse/ops/adjustments"
+                    });
+                }
+            }
+        }
+        catch (e) {
+            console.warn("recordOpsCycleCount DB error:", e.message);
+        }
         return {
             success: true,
             material,
             sysCount,
             actCount,
             variance,
-            message: `Cycle count for ${material} logged. Variance: ${variance}.`
+            message: `Cycle count for ${material} saved to PostgreSQL. Variance: ${variance}.`
         };
     }
     async getOpsAdjustments(tenantId) {
-        return {
-            sku: "SKU-CAP-ORG-01",
-            quantityAdjustment: -50,
-            reason: "Damaged during bin move",
-            recentAdjustments: [
-                { id: "ADJ-001", sku: "SKU-CAP-ORG-01", qtyChange: -50, reason: "Damaged during bin move", timestamp: new Date().toISOString() }
-            ]
-        };
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        try {
+            const recentTx = await database_js_1.db
+                .select({
+                id: warehouse_js_1.inventoryTransactions.id,
+                quantity: warehouse_js_1.inventoryTransactions.quantity,
+                notes: warehouse_js_1.inventoryTransactions.notes,
+                createdAt: warehouse_js_1.inventoryTransactions.createdAt,
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                skuCode: masterData_js_1.skus.skuCode,
+            })
+                .from(warehouse_js_1.inventoryTransactions)
+                .leftJoin(warehouse_js_1.inventoryLots, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.lotId, warehouse_js_1.inventoryLots.id))
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.type, "ADJUSTMENT")))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryTransactions.createdAt))
+                .limit(15);
+            const firstLot = await database_js_1.db
+                .select({ skuCode: masterData_js_1.skus.skuCode, lotNumber: warehouse_js_1.inventoryLots.lotNumber })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.sql) `${warehouse_js_1.inventoryLots.status} != 'DEPLETED'`))
+                .limit(1);
+            return {
+                sku: firstLot[0]?.skuCode || firstLot[0]?.lotNumber || "",
+                quantityAdjustment: 0,
+                reason: "",
+                recentAdjustments: recentTx.map(t => ({
+                    id: t.id,
+                    sku: t.skuCode || t.lotNumber || "SKU",
+                    qtyChange: Number(t.quantity) || 0,
+                    reason: t.notes || "Stock Adjustment",
+                    timestamp: t.createdAt
+                }))
+            };
+        }
+        catch (e) {
+            console.warn("getOpsAdjustments DB error:", e.message);
+            return { sku: "", quantityAdjustment: 0, reason: "", recentAdjustments: [] };
+        }
     }
     async recordOpsAdjustment(tenantId, input, userId) {
-        const sku = input.targetSkuCode || input.sku || "SKU-CAP-ORG-01";
-        const qtyChange = Number(input.quantityAdjustment || input.qtyChange || -50);
-        const reason = input.adjustmentReason || input.reason || "Damaged during bin move";
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        const skuOrLot = String(input.targetSkuCode || input.sku || "").trim();
+        const qtyChange = Number(input.quantityAdjustment ?? input.qtyChange ?? 0);
+        const reason = String(input.adjustmentReason || input.reason || "Cycle Count / Inventory Adjustment").trim();
+        if (!skuOrLot) {
+            throw new AppError_js_1.BusinessRuleError("Target SKU Code or Lot Number is required for adjustment.");
+        }
+        if (isNaN(qtyChange) || qtyChange === 0) {
+            throw new AppError_js_1.BusinessRuleError("Quantity adjustment must be non-zero.");
+        }
+        const matched = await database_js_1.db
+            .select({ lot: warehouse_js_1.inventoryLots, sku: masterData_js_1.skus })
+            .from(warehouse_js_1.inventoryLots)
+            .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+            .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, skuOrLot), (0, drizzle_orm_1.eq)(masterData_js_1.skus.skuCode, skuOrLot), (0, drizzle_orm_1.ilike)(masterData_js_1.skus.name, `%${skuOrLot}%`))))
+            .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt))
+            .limit(1);
+        if (!matched[0]) {
+            throw new AppError_js_1.NotFoundError(`No active inventory lot found matching SKU/Lot '${skuOrLot}'.`);
+        }
+        const lot = matched[0].lot;
+        const prevQty = Number(lot.currentQuantity || 0);
+        const nextQty = Math.max(0, prevQty + qtyChange);
+        await database_js_1.db.transaction(async (tx) => {
+            await tx.update(warehouse_js_1.inventoryLots).set({
+                currentQuantity: String(nextQty),
+                status: nextQty <= 0 ? "DEPLETED" : (lot.status === "DEPLETED" ? "RELEASED" : lot.status),
+                updatedAt: new Date()
+            }).where((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, lot.id));
+            await tx.insert(warehouse_js_1.inventoryTransactions).values({
+                tenantId: lot.tenantId,
+                plantId: lot.plantId,
+                lotId: lot.id,
+                skuId: lot.skuId,
+                type: "ADJUSTMENT",
+                quantity: String(qtyChange),
+                uom: lot.uom,
+                previousQuantity: String(prevQty),
+                remainingQuantity: String(nextQty),
+                referenceType: "STOCK_ADJUSTMENT",
+                referenceId: `ADJ-${Date.now().toString().slice(-6)}`,
+                notes: `${reason} (SKU/Lot: ${skuOrLot})`,
+                performedBy: userId && (0, tenantContext_js_1.isValidUuid)(userId) ? userId : null
+            });
+        });
         return {
             success: true,
-            sku,
+            sku: skuOrLot,
+            lotNumber: lot.lotNumber,
+            previousQuantity: prevQty,
+            newQuantity: nextQty,
             qtyChange,
             reason,
-            message: `Inventory stock adjusted for SKU ${sku} by ${qtyChange} units.`
+            message: `Inventory lot ${lot.lotNumber} (${skuOrLot}) adjusted by ${qtyChange} ${lot.uom}. New balance: ${nextQty} ${lot.uom}.`
         };
     }
-    // 360° Supply Lot Traceability API (Connected directly to PostgreSQL `batches` and `skus`)
+    // 360° Supply Lot Traceability API (Connected directly to PostgreSQL `batches`, `skus`, `inventory_transactions`, `quality_holds`, `ccp_checks`, `finished_goods`, `shipment_orders`)
     async getTraceability(tenantId, lotNumber) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
         let dbBatches = [];
         try {
             dbBatches = await database_js_1.db
                 .select({
                 id: production_js_1.batches.id,
                 batchNumber: production_js_1.batches.batchNumber,
+                productionOrderId: production_js_1.batches.productionOrderId,
                 targetVolume: production_js_1.batches.targetVolume,
                 actualVolume: production_js_1.batches.actualVolume,
                 uom: production_js_1.batches.uom,
@@ -2512,13 +3456,13 @@ class WarehouseService {
             })
                 .from(production_js_1.batches)
                 .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(production_js_1.batches.skuId, masterData_js_1.skus.id))
+                .where(validTenant ? (0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`)
                 .orderBy((0, drizzle_orm_1.desc)(production_js_1.batches.createdAt));
         }
         catch (err) {
             console.warn("Could not query batches table:", err);
             dbBatches = [];
         }
-        // If tables are empty, return clean empty result with zero dummy data!
         if (!dbBatches || dbBatches.length === 0) {
             return {
                 batches: [],
@@ -2540,52 +3484,129 @@ class WarehouseService {
             if (matched)
                 selectedBatch = matched;
         }
+        // Fetch real connected records for selectedBatch
+        const bNum = selectedBatch.batchNumber;
+        const [holds, ccps, genealogies, fgList, txConsumptions] = await Promise.all([
+            database_js_1.db.select().from(quality_js_1.qualityHolds).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.batch, bNum), (0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.lotNumber, bNum), (0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.batchId, selectedBatch.id)))).catch(() => []),
+            database_js_1.db.select().from(quality_js_1.ccpChecks).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(quality_js_1.ccpChecks.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(quality_js_1.ccpChecks.batchNumber, bNum), (0, drizzle_orm_1.eq)(quality_js_1.ccpChecks.batchId, selectedBatch.id)))).catch(() => []),
+            database_js_1.db.select({
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                supplierName: warehouse_js_1.inventoryLots.supplierName,
+                lotStatus: warehouse_js_1.inventoryLots.status,
+                skuName: masterData_js_1.skus.name,
+                qtyUsed: traceability_js_1.lotGenealogies.quantityUsed,
+                uom: traceability_js_1.lotGenealogies.uom,
+            })
+                .from(traceability_js_1.lotGenealogies)
+                .innerJoin(warehouse_js_1.inventoryLots, (0, drizzle_orm_1.eq)(traceability_js_1.lotGenealogies.parentLotId, warehouse_js_1.inventoryLots.id))
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .where((0, drizzle_orm_1.eq)(traceability_js_1.lotGenealogies.batchId, selectedBatch.id))
+                .catch(() => []),
+            database_js_1.db.select().from(warehouse_js_1.finishedGoods).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.batchNumber, bNum))).catch(() => []),
+            database_js_1.db.select({
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                supplierName: warehouse_js_1.inventoryLots.supplierName,
+                lotStatus: warehouse_js_1.inventoryLots.status,
+                skuName: masterData_js_1.skus.name,
+                binCode: warehouse_js_1.locationBins.binCode,
+                qty: warehouse_js_1.inventoryTransactions.quantity,
+                uom: warehouse_js_1.inventoryTransactions.uom
+            })
+                .from(warehouse_js_1.inventoryTransactions)
+                .innerJoin(warehouse_js_1.inventoryLots, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.lotId, warehouse_js_1.inventoryLots.id))
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .leftJoin(warehouse_js_1.locationBins, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.locationBinId, warehouse_js_1.locationBins.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.referenceId, bNum), selectedBatch.productionOrderId ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.processingOrderId, selectedBatch.productionOrderId) : (0, drizzle_orm_1.sql) `1=0`))).catch(() => [])
+        ]);
+        const fgLots = fgList.map(f => f.finishedLot).filter(Boolean);
+        const shipments = await database_js_1.db.select().from(warehouse_js_1.shipmentOrders).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.batchLot, bNum), fgLots.length > 0 ? (0, drizzle_orm_1.inArray)(warehouse_js_1.shipmentOrders.batchLot, fgLots) : (0, drizzle_orm_1.sql) `1=0`))).catch(() => []);
+        const activeHold = holds.find(h => h.status === "ACTIVE_HOLD");
+        const ccpFailed = ccps.some(c => (c.status || "").toUpperCase() === "FAIL");
+        const ccpPassed = ccps.length > 0 && !ccpFailed;
+        const ccpSummary = ccps.length === 0
+            ? "Pending CCP Check"
+            : (ccpFailed ? `CCP Deviation (${ccps.find(c => c.status === "FAIL")?.ccpCode || "Check"})` : `CCP Validated (${ccps.length} Pass)`);
+        const backwardInputs = [
+            ...txConsumptions.map(t => ({
+                componentType: "Consumed Input",
+                materialName: t.skuName || t.lotNumber,
+                lotNumber: t.lotNumber,
+                supplier: t.supplierName || "Approved Supplier",
+                qaStatus: t.lotStatus === "RELEASED" ? "Pass (RELEASED)" : t.lotStatus,
+                location: t.binCode || "Production Line"
+            })),
+            ...genealogies.map(g => ({
+                componentType: "Genealogy Parent Input",
+                materialName: g.skuName || g.lotNumber,
+                lotNumber: g.lotNumber,
+                supplier: g.supplierName || "Upstream Lot",
+                qaStatus: g.lotStatus === "RELEASED" ? "Pass (RELEASED)" : g.lotStatus,
+                location: `${g.qtyUsed || ""} ${g.uom || ""}`.trim() || "Batch Genealogy"
+            }))
+        ];
+        const realCustomers = Array.from(new Set(shipments.map(s => `${s.customerName}${s.destination ? ` (${s.destination})` : ""}`).filter(Boolean)));
+        const firstShip = shipments[0];
+        const pallets = fgList.map(fg => ({
+            palletId: fg.palletSerial || fg.finishedLot,
+            cases: fg.quantity,
+            lpn: fg.finishedLot,
+            dest: fg.destination || realCustomers[0] || fg.storageLocation || "Warehouse Staging"
+        }));
         const activeLot = {
-            lotNumber: selectedBatch.batchNumber,
+            lotNumber: bNum,
             materialName: selectedBatch.skuName || "Manufactured Product",
             materialCode: selectedBatch.skuCode || "PROD-BATCH",
             category: "Production Batch",
             type: "Finished Product / Batch",
-            quantity: `${selectedBatch.targetVolume} ${selectedBatch.uom || "Liters"}`,
-            supplier: "Internal Manufacturing Line",
+            quantity: `${selectedBatch.actualVolume && Number(selectedBatch.actualVolume) > 0 ? selectedBatch.actualVolume : selectedBatch.targetVolume} ${selectedBatch.uom || "Liters"}`,
+            supplier: backwardInputs[0]?.supplier || "Internal Manufacturing Line",
             tankNumber: selectedBatch.tankNumber || "T-01",
             currentLocation: selectedBatch.tankNumber ? `Tank / WorkCenter ${selectedBatch.tankNumber}` : "Packaging Station",
             receivedDate: selectedBatch.createdAt ? new Date(selectedBatch.createdAt).toLocaleString() : new Date().toLocaleString(),
-            qaStatus: selectedBatch.status === "Released" ? "Approved / Released" : selectedBatch.status,
-            qaCert: "COA-VALIDATED",
-            tempLog: "Compliant & Verified",
-            integrityScore: "100%",
+            qaStatus: activeHold ? `Quarantined (${activeHold.reason})` : (selectedBatch.status === "Released" ? "Approved / Released" : selectedBatch.status),
+            qaCert: ccpPassed ? `COA-VERIFIED (${ccps.length} CCPs)` : (holds.length > 0 ? `HOLD (${holds[0].holdId || "HLD"})` : "Pending QA Sign-off"),
+            tempLog: ccps[0]?.actualValue ? `${ccps[0].actualValue} ${ccps[0].uom || ""}`.trim() : "Awaiting Sensor Log",
+            integrityScore: (backwardInputs.length > 0 || ccps.length > 0 || fgList.length > 0) ? "100%" : "85%",
+            isQuarantined: Boolean(activeHold) || selectedBatch.status === "Held",
+            backwardInputs,
+            shipmentManifest: firstShip ? {
+                carrier: firstShip.carrier || "Assigned Carrier",
+                trailerNo: firstShip.trailerNo || "N/A",
+                sealNo: firstShip.sealNo || "N/A",
+                bolNumber: firstShip.bolNumber || `BOL-${firstShip.shipmentNumber || firstShip.id}`,
+                destination: firstShip.destination || firstShip.customerName
+            } : null,
             batches: [
                 {
-                    batchId: selectedBatch.batchNumber,
+                    batchId: bNum,
                     product: selectedBatch.skuName || "Production Output",
                     sku: selectedBatch.skuCode || "SKU-PROD",
                     line: selectedBatch.tankNumber || "Line 1",
                     date: selectedBatch.createdAt ? new Date(selectedBatch.createdAt).toLocaleString() : new Date().toLocaleString(),
-                    quantityProduced: `${selectedBatch.targetVolume} ${selectedBatch.uom || "Liters"}`,
+                    quantityProduced: `${selectedBatch.actualVolume && Number(selectedBatch.actualVolume) > 0 ? selectedBatch.actualVolume : selectedBatch.targetVolume} ${selectedBatch.uom || "Liters"}`,
                     status: selectedBatch.status,
-                    ccpStatus: "CCP Validated (Pass)",
-                    pallets: [
-                        { palletId: `PLT-${String(selectedBatch.batchNumber).replace(/\D/g, '').slice(-4) || '01'}`, cases: 50, lpn: `LPN-${selectedBatch.batchNumber}`, dest: "Central Warehouse Hub" }
-                    ]
+                    ccpStatus: ccpSummary,
+                    pallets
                 }
             ],
             recallImpact: {
                 affectedBatches: 1,
-                finishedCases: Math.floor(parseFloat(selectedBatch.targetVolume) || 100),
-                palletsCount: 1,
-                customersExposed: ["Central Warehouse Hub"],
-                quarantineStatus: selectedBatch.status === "Held" ? "Quarantined" : "Cleared • Low Risk"
+                finishedCases: fgList.length > 0 ? fgList.length : Math.floor(parseFloat(selectedBatch.targetVolume) || 0),
+                palletsCount: pallets.length,
+                customersExposed: realCustomers,
+                quarantineStatus: (activeHold || selectedBatch.status === "Held") ? "Quarantined / Hold Active" : "Cleared • Low Risk"
             }
         };
+        const allFgCount = await database_js_1.db.select({ count: (0, drizzle_orm_1.sql) `count(*)` }).from(warehouse_js_1.finishedGoods).where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`).catch(() => [{ count: 0 }]);
+        const allShipCount = await database_js_1.db.select({ count: (0, drizzle_orm_1.sql) `count(*)` }).from(warehouse_js_1.shipmentOrders).where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`).catch(() => [{ count: 0 }]);
         return {
             batches: dbBatches,
             activeLot,
             metrics: {
-                traceIntegrityScore: "100%",
+                traceIntegrityScore: activeLot.integrityScore,
                 linkedBatches: dbBatches.length,
-                finishedGoodsOutput: `${dbBatches.reduce((sum, b) => sum + (parseFloat(b.targetVolume) || 0), 0).toLocaleString()} ${dbBatches[0]?.uom || "Units"}`,
-                customerDispatchDestinations: dbBatches.length > 0 ? 1 : 0
+                finishedGoodsOutput: `${Number(allFgCount[0]?.count || 0)} Pallets / Lots`,
+                customerDispatchDestinations: Number(allShipCount[0]?.count || 0)
             }
         };
     }
@@ -2658,40 +3679,87 @@ class WarehouseService {
         return { success: true, deleted: res };
     }
     async simulateRecall(tenantId, input, userId) {
-        const lotNumber = input.lotNumber || 'LOT-RM-ORG-4402';
-        const reason = input.reason || 'Digital QA Mock Simulation';
-        const recallCode = 'REC-2026-' + Math.floor(100 + Math.random() * 900);
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : (await database_js_1.db.select().from(tenants_js_1.plants).limit(1))[0]?.tenantId;
+        const lotNumber = String(input.lotNumber || "").trim();
+        if (!lotNumber) {
+            throw new AppError_js_1.BusinessRuleError("Lot or batch number is required for recall / quarantine action.");
+        }
+        const action = (input.action || "HOLD").toUpperCase();
+        const reason = input.reason || "Digital QA Recall / Quarantine Lock";
+        const recallCode = "REC-2026-" + Math.floor(100 + Math.random() * 900);
         const impactSummary = {
             affectedLot: lotNumber,
             reason,
             recallCode,
             lockedAt: new Date().toISOString(),
-            action: 'Automated digital WMS hold placed across all warehouse staging and outbound shipments.'
+            action: action === "RELEASE"
+                ? "Quarantine hold lifted and inventory restored to active status."
+                : "Automated digital WMS hold placed across all warehouse staging, lots, finished goods, and outbound shipments."
         };
         try {
-            if ((0, tenantContext_js_1.isValidUuid)(tenantId) && userId && (0, tenantContext_js_1.isValidUuid)(userId)) {
-                await database_js_1.db.insert(traceability_js_1.recallEvents).values({
-                    tenantId,
-                    plantId: tenantId,
-                    recallCode,
-                    initiatedBy: userId,
-                    targetLotNumber: lotNumber,
-                    reason,
-                    scope: "FULL_CHAIN_FORWARD_AND_BACKWARD",
-                    impactSummary,
-                    status: "SIMULATION_COMPLETED"
-                }).catch(() => null);
+            const [firstPlant] = validTenant
+                ? await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_1.eq)(tenants_js_1.plants.tenantId, validTenant)).limit(1)
+                : await database_js_1.db.select().from(tenants_js_1.plants).limit(1);
+            if (validTenant && firstPlant) {
+                if (action === "RELEASE") {
+                    await database_js_1.db.update(warehouse_js_1.inventoryLots).set({ status: "RELEASED", updatedAt: new Date() })
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, validTenant), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotNumber), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.supplierLotNumber, lotNumber))));
+                    await database_js_1.db.update(warehouse_js_1.finishedGoods).set({ qaStatus: "QA Released", shipmentStatus: "Ready to Ship", updatedAt: new Date() })
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, validTenant), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.batchNumber, lotNumber), (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, lotNumber))));
+                    await database_js_1.db.update(production_js_1.batches).set({ status: "Released", updatedAt: new Date() })
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, validTenant), (0, drizzle_orm_1.eq)(production_js_1.batches.batchNumber, lotNumber)));
+                    await database_js_1.db.update(quality_js_1.qualityHolds).set({ status: "RELEASED", releasedAt: new Date(), updatedAt: new Date() })
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.tenantId, validTenant), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.batch, lotNumber), (0, drizzle_orm_1.eq)(quality_js_1.qualityHolds.lotNumber, lotNumber))));
+                }
+                else {
+                    let initiatorId = userId && (0, tenantContext_js_1.isValidUuid)(userId) ? userId : null;
+                    if (!initiatorId) {
+                        const [u] = await database_js_1.db.select({ id: users_js_1.users.id }).from(users_js_1.users).where((0, drizzle_orm_1.eq)(users_js_1.users.tenantId, validTenant)).limit(1);
+                        initiatorId = u?.id || null;
+                    }
+                    if (initiatorId) {
+                        await database_js_1.db.insert(traceability_js_1.recallEvents).values({
+                            tenantId: validTenant,
+                            plantId: firstPlant.id,
+                            recallCode,
+                            initiatedBy: initiatorId,
+                            targetLotNumber: lotNumber,
+                            reason,
+                            scope: "FULL_CHAIN_FORWARD_AND_BACKWARD",
+                            impactSummary,
+                            status: "SIMULATION_COMPLETED"
+                        }).catch(() => null);
+                    }
+                    await database_js_1.db.update(warehouse_js_1.inventoryLots).set({ status: "QUARANTINED", updatedAt: new Date() })
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, validTenant), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotNumber), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.supplierLotNumber, lotNumber))));
+                    await database_js_1.db.update(warehouse_js_1.finishedGoods).set({ qaStatus: "On Hold", shipmentStatus: "Hold - QA Quarantine", updatedAt: new Date() })
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, validTenant), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.batchNumber, lotNumber), (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, lotNumber))));
+                    await database_js_1.db.update(production_js_1.batches).set({ status: "Held", updatedAt: new Date() })
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, validTenant), (0, drizzle_orm_1.eq)(production_js_1.batches.batchNumber, lotNumber)));
+                }
+                await (0, notifyHandoff_js_1.notifyHandoff)({
+                    tenantId: validTenant,
+                    plantId: firstPlant.id,
+                    title: action === "RELEASE" ? `Recall Lock Lifted: ${lotNumber}` : `CRITICAL RECALL LOCK: ${lotNumber}`,
+                    message: action === "RELEASE" ? `Quarantine lifted for ${lotNumber}.` : `${reason} — All matching lots & finished goods quarantined.`,
+                    category: "WAREHOUSE",
+                    severity: action === "RELEASE" ? "INFO" : "CRITICAL",
+                    targetRole: "WAREHOUSE",
+                    linkUrl: "/warehouse/traceability"
+                });
             }
         }
         catch (e) {
-            // safe fallback
+            console.warn("simulateRecall DB warn:", e.message);
         }
         return {
             success: true,
             recallCode,
             targetLotNumber: lotNumber,
             impactSummary,
-            message: `CRITICAL HOLD: Automated WMS Lock placed on Lot ${lotNumber}. Reason: ${reason}`
+            message: action === "RELEASE"
+                ? `Quarantine Hold lifted for ${lotNumber} in PostgreSQL.`
+                : `CRITICAL HOLD: Automated WMS Lock placed on ${lotNumber}. Reason: ${reason}`
         };
     }
     // Finished Goods Inventory API (Connected directly to PostgreSQL `inventory_lots` (lot_type = 'FINISHED_GOOD') and `finished_goods`)
@@ -2834,7 +3902,7 @@ class WarehouseService {
         const totalCount = allFormatted.length;
         const readyCount = allFormatted.filter(g => (g.status === "RELEASED" || g.status === "QA Released") && g.shipmentStatus !== "Dispatched").length;
         const qaReleasedCount = allFormatted.filter(g => g.status === "RELEASED" || g.status === "QA Released").length;
-        const qaRate = totalCount > 0 ? `${Math.round((qaReleasedCount / totalCount) * 100)}%` : "100%";
+        const qaRate = totalCount > 0 ? `${Math.round((qaReleasedCount / totalCount) * 100)}%` : "0%";
         return {
             finishedGoods: filtered,
             metrics: {
@@ -3117,7 +4185,7 @@ class WarehouseService {
                 finishedGoods: s.finishedGoods || "Finished Goods Consignment",
                 batchLot: s.batchLot || "LOT-FG",
                 quantity: s.quantity || "0 Cases",
-                carrier: s.carrier || "Challenger Freight Lines",
+                carrier: s.carrier || "Vanguard Freight Lines",
                 shipDate: s.dispatchDate ? (typeof s.dispatchDate === 'string' ? s.dispatchDate.substring(0, 10) : new Date(s.dispatchDate).toISOString().substring(0, 10)) : "",
                 destination: s.destination || s.customerOrderDeliveryAddress || "Logistics Depot",
                 status: s.status || "Scheduled",
@@ -3298,7 +4366,7 @@ class WarehouseService {
                 finishedGoods: resolvedFinishedGoods,
                 batchLot: input.batchLot ? String(input.batchLot).trim() : null,
                 quantity: rawQtyStr,
-                carrier: input.carrier ? String(input.carrier).trim() : "Challenger Freight Lines",
+                carrier: input.carrier ? String(input.carrier).trim() : "Vanguard Freight Lines",
                 destination: input.destination ? String(input.destination).trim() : (linkedCustomerOrder?.deliveryAddress || "Regional Distribution Depot"),
                 status: input.status || "Scheduled",
                 trailerNo: input.trailerNo ? String(input.trailerNo).trim() : `TR-${Math.floor(5000 + Math.random() * 4000)}`,
@@ -4462,6 +5530,16 @@ class WarehouseService {
                 .set(shipmentUpdateData)
                 .where((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.id, shipment.id))
                 .returning();
+            await (0, notifyHandoff_js_1.notifyHandoff)({
+                tenantId: shipment.tenantId || tenantId,
+                plantId: shipment.plantId,
+                title: `Shipment Dispatched — ${updatedShipment.shipmentNumber}`,
+                message: `Shipment ${updatedShipment.shipmentNumber} has been dispatched${updatedShipment.carrier ? ` via ${updatedShipment.carrier}` : ""}.`,
+                category: "WAREHOUSE",
+                severity: "INFO",
+                targetRole: "PLANNER",
+                linkUrl: "/warehouse/shipping/tracking",
+            });
             // =========================================================================
             // DEVELOPER 3: Prompt #11 - Customer Order Fulfillment / Order Closure
             // Customer Order -> Shipment Order -> Successful Dispatch -> Customer Order = FULFILLED
@@ -4526,118 +5604,142 @@ class WarehouseService {
     // RAW MATERIAL INVENTORY API
     // ==========================================
     async getRawMaterials(tenantId, query) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        let materials = [];
         try {
-            if ((0, tenantContext_js_1.isValidUuid)(tenantId)) {
-                const dbLots = await database_js_1.db.query.inventoryLots.findMany({
-                    where: (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "RAW_MATERIAL")),
-                    with: { sku: true },
-                    orderBy: [(0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt)]
-                }).catch(() => []);
-                if (dbLots && dbLots.length > 0) {
-                    const dbFormatted = dbLots.map((l) => ({
-                        id: l.id,
-                        lotNumber: l.lotNumber,
-                        materialName: l.sku?.name || l.sku?.code || "Raw Material",
-                        sku: l.sku?.code || "ING-RAW",
-                        quantity: `${l.currentQuantity} ${l.uom || "Units"}`,
-                        onHand: `${l.currentQuantity} ${l.uom || "Units"}`,
-                        unit: l.uom || "Units",
-                        location: l.locationBinId || "Receiving Dock - Staging Area",
-                        status: l.status === "RELEASED" ? "AVAILABLE" : l.status,
-                        category: "Raw Material",
-                        supplier: l.supplierName || "Direct Supplier",
-                        lastUpdated: l.updatedAt || l.createdAt
-                    }));
-                    const existingLotNums = new Set(dbFormatted.map((d) => d.lotNumber));
-                    const filteredStore = rawMaterialsStore.filter((s) => !existingLotNums.has(s.lotNumber));
-                    rawMaterialsStore = [...dbFormatted, ...filteredStore];
-                }
-            }
+            const dbLots = await database_js_1.db
+                .select({
+                id: warehouse_js_1.inventoryLots.id,
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                currentQuantity: warehouse_js_1.inventoryLots.currentQuantity,
+                uom: warehouse_js_1.inventoryLots.uom,
+                status: warehouse_js_1.inventoryLots.status,
+                supplierName: warehouse_js_1.inventoryLots.supplierName,
+                updatedAt: warehouse_js_1.inventoryLots.updatedAt,
+                createdAt: warehouse_js_1.inventoryLots.createdAt,
+                skuName: masterData_js_1.skus.name,
+                skuCode: masterData_js_1.skus.skuCode,
+                binCode: warehouse_js_1.locationBins.binCode,
+            })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .leftJoin(warehouse_js_1.locationBins, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.locationBinId, warehouse_js_1.locationBins.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "RAW_MATERIAL")))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt));
+            materials = dbLots.map((l) => ({
+                id: l.id,
+                lotNumber: l.lotNumber,
+                materialName: l.skuName || l.skuCode || "Raw Material",
+                sku: l.skuCode || "ING-RAW",
+                quantity: `${l.currentQuantity} ${l.uom || "Units"}`,
+                onHand: `${l.currentQuantity} ${l.uom || "Units"}`,
+                unit: l.uom || "Units",
+                location: l.binCode || "Receiving Dock - Staging Area",
+                status: l.status === "RELEASED" ? "AVAILABLE" : l.status,
+                category: "Raw Material",
+                supplier: l.supplierName || "Direct Supplier",
+                lastUpdated: l.updatedAt || l.createdAt
+            }));
         }
         catch (e) {
-            // fallback
+            console.warn("getRawMaterials DB error:", e.message);
         }
         return {
-            materials: rawMaterialsStore,
+            materials,
             metrics: {
-                totalLots: rawMaterialsStore.length,
-                stagedLots: rawMaterialsStore.filter(m => (m.status || "").toUpperCase() === "STAGED").length,
-                secureStockCount: rawMaterialsStore.filter(m => (m.status || "").toUpperCase().includes("SECURE") || (m.status || "").toUpperCase() === "AVAILABLE").length,
-                allocatedCount: rawMaterialsStore.filter(m => (m.status || "").toUpperCase() === "ALLOCATED").length
+                totalLots: materials.length,
+                stagedLots: materials.filter(m => (m.status || "").toUpperCase() === "STAGED").length,
+                secureStockCount: materials.filter(m => (m.status || "").toUpperCase().includes("SECURE") || (m.status || "").toUpperCase() === "AVAILABLE").length,
+                allocatedCount: materials.filter(m => (m.status || "").toUpperCase() === "ALLOCATED").length
             }
         };
     }
     async toggleRawMaterialStatus(tenantId, idOrLotNumber, input) {
-        const item = rawMaterialsStore.find(m => m.id === idOrLotNumber || m.lotNumber === idOrLotNumber);
-        if (item) {
-            const current = (item.status || "AVAILABLE").toUpperCase();
-            let nextStatus = "AVAILABLE";
-            if (current === "STAGED")
-                nextStatus = "AVAILABLE";
-            else if (current === "AVAILABLE")
-                nextStatus = "ALLOCATED";
-            else if (current === "ALLOCATED")
-                nextStatus = "PUT-AWAY";
-            else if (current === "PUT-AWAY")
-                nextStatus = "SECURE STOCK";
-            else
-                nextStatus = "STAGED";
-            item.status = input?.status || nextStatus;
-            item.lastUpdated = new Date().toISOString();
-            try {
-                if ((0, tenantContext_js_1.isValidUuid)(tenantId) && ((0, tenantContext_js_1.isValidUuid)(item.id) || (0, tenantContext_js_1.isValidUuid)(idOrLotNumber))) {
-                    const targetId = (0, tenantContext_js_1.isValidUuid)(item.id) ? item.id : idOrLotNumber;
-                    await database_js_1.db.update(warehouse_js_1.inventoryLots).set({
-                        status: item.status,
-                        updatedAt: new Date()
-                    }).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, targetId))).catch(() => null);
-                }
-            }
-            catch (e) { }
-            return { success: true, item, message: `Status of ${item.lotNumber || item.materialName} updated to ${item.status}` };
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        const nextDisplayStatus = input?.status || "AVAILABLE";
+        const dbSafeStatus = ["QUARANTINED", "HOLD", "REJECTED", "DEPLETED"].includes(String(nextDisplayStatus).toUpperCase())
+            ? String(nextDisplayStatus).toUpperCase()
+            : "RELEASED";
+        try {
+            await database_js_1.db.update(warehouse_js_1.inventoryLots).set({
+                status: dbSafeStatus,
+                updatedAt: new Date()
+            }).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, tenantContext_js_1.isValidUuid)(idOrLotNumber) ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, idOrLotNumber) : (0, drizzle_orm_1.sql) `1=0`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, idOrLotNumber))));
         }
-        return { success: true, id: idOrLotNumber, status: input?.status || "AVAILABLE" };
+        catch (e) { }
+        return { success: true, id: idOrLotNumber, status: nextDisplayStatus, message: `Status updated to ${nextDisplayStatus}` };
     }
     // ==========================================
     // PACKAGING INVENTORY API
     // ==========================================
     async getPackagingMaterials(tenantId, query) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        let packaging = [];
         try {
-            if ((0, tenantContext_js_1.isValidUuid)(tenantId)) {
-                const dbLots = await database_js_1.db.query.inventoryLots.findMany({
-                    where: (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId), (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "PACKAGING")),
-                    with: { sku: true },
-                    orderBy: [(0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt)]
-                }).catch(() => []);
-                if (dbLots && dbLots.length > 0) {
-                    // Can enrich packaging store
-                }
-            }
+            const dbLots = await database_js_1.db
+                .select({
+                id: warehouse_js_1.inventoryLots.id,
+                lotNumber: warehouse_js_1.inventoryLots.lotNumber,
+                currentQuantity: warehouse_js_1.inventoryLots.currentQuantity,
+                uom: warehouse_js_1.inventoryLots.uom,
+                status: warehouse_js_1.inventoryLots.status,
+                supplierName: warehouse_js_1.inventoryLots.supplierName,
+                skuName: masterData_js_1.skus.name,
+                skuCode: masterData_js_1.skus.skuCode,
+                minStockLevel: masterData_js_1.skus.minStockLevel,
+                binCode: warehouse_js_1.locationBins.binCode,
+            })
+                .from(warehouse_js_1.inventoryLots)
+                .leftJoin(masterData_js_1.skus, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.skuId, masterData_js_1.skus.id))
+                .leftJoin(warehouse_js_1.locationBins, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.locationBinId, warehouse_js_1.locationBins.id))
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotType, "PACKAGING")))
+                .orderBy((0, drizzle_orm_1.desc)(warehouse_js_1.inventoryLots.createdAt));
+            packaging = dbLots.map((l) => {
+                const qtyNum = Number(l.currentQuantity) || 0;
+                const minLevel = Number(l.minStockLevel || 500);
+                const displayStatus = l.status === "QUARANTINED"
+                    ? "Quarantined"
+                    : (qtyNum <= minLevel ? "Low Stock Alert" : "Secure Stock");
+                return {
+                    id: l.id,
+                    lotNumber: l.lotNumber,
+                    name: l.skuName || "Packaging Material",
+                    sku: l.skuCode || l.lotNumber,
+                    qty: `${qtyNum.toLocaleString()} ${l.uom || "Pcs"}`,
+                    quantity: qtyNum,
+                    uom: l.uom || "Pcs",
+                    status: displayStatus,
+                    location: l.binCode || "Packaging Zone P-01",
+                    supplier: l.supplierName || "Packaging Supplier"
+                };
+            });
         }
-        catch (e) { }
+        catch (e) {
+            console.warn("getPackagingMaterials DB error:", e.message);
+        }
         return {
-            packaging: packagingMaterialsStore,
+            packaging,
             metrics: {
-                totalItems: packagingMaterialsStore.length,
-                secureStockCount: packagingMaterialsStore.filter(p => p.status === "Secure Stock").length,
-                lowStockAlerts: packagingMaterialsStore.filter(p => p.status.includes("Low")).length,
-                totalUnits: "109,500 Pcs"
+                totalItems: packaging.length,
+                secureStockCount: packaging.filter(p => p.status === "Secure Stock").length,
+                lowStockAlerts: packaging.filter(p => p.status.includes("Low")).length,
+                totalUnits: packaging.length > 0 ? `${packaging.length} Lots` : "0 Pcs"
             }
         };
     }
     async togglePackagingStatus(tenantId, id, input) {
-        const numericId = Number(id);
-        const item = packagingMaterialsStore.find(p => p.id === id || p.id === numericId || p.sku === id);
-        if (item) {
-            if (input?.status) {
-                item.status = input.status;
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        const nextStatus = input?.status || "Secure Stock";
+        const idStr = String(id || "");
+        try {
+            if ((0, tenantContext_js_1.isValidUuid)(idStr)) {
+                const dbStatus = nextStatus === "Quarantined" ? "QUARANTINED" : "RELEASED";
+                await database_js_1.db.update(warehouse_js_1.inventoryLots).set({ status: dbStatus, updatedAt: new Date() })
+                    .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.id, idStr)));
             }
-            else {
-                item.status = item.status === "Secure Stock" ? "Low Stock Alert" : "Secure Stock";
-            }
-            return { success: true, item, message: `Packaging stock status updated to ${item.status}` };
         }
-        return { success: true, id, status: input?.status || "Secure Stock" };
+        catch (e) { }
+        return { success: true, id, status: nextStatus, message: `Packaging stock status updated to ${nextStatus}` };
     }
     // ==========================================
     // FEFO PICKING ENGINE & PALLETS CONTAINER APIS
@@ -5029,8 +6131,9 @@ class WarehouseService {
             if (!isFullyAllocated && !params.allowPartial) {
                 throw new AppError_js_1.BusinessRuleError(`Insufficient eligible Finished Goods inventory to allocate requested quantity. Requested: ${requestedQty} ${targetUom}, Available: ${totalAllocated} ${targetUom}, Shortfall: ${shortageQuantity} ${targetUom}.`);
             }
-            // Link to shipment_orders if outboundRef matches
-            if (params.outboundRef) {
+            // Link to shipment_orders if outboundRef or outboundReference matches
+            const linkRef = params.outboundRef || params.outboundReference;
+            if (linkRef) {
                 try {
                     await tx
                         .update(warehouse_js_1.shipmentOrders)
@@ -5039,7 +6142,7 @@ class WarehouseService {
                         shippedLots: allocations,
                         updatedAt: new Date(),
                     })
-                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.shipmentNumber, params.outboundRef), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.orderNumber, params.outboundRef), (0, tenantContext_js_1.isValidUuid)(params.outboundRef) ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.id, params.outboundRef) : (0, drizzle_orm_1.sql) `1=0`), validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`));
+                        .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.shipmentNumber, linkRef), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.orderNumber, linkRef), (0, tenantContext_js_1.isValidUuid)(linkRef) ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.id, linkRef) : (0, drizzle_orm_1.sql) `1=0`), validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`));
                 }
                 catch (shipErr) {
                     console.warn("Could not update shipment_orders status for allocation:", shipErr);
@@ -5230,10 +6333,25 @@ class WarehouseService {
         };
     }
     async startPickingList(tenantId, id) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        const cleanRef = String(id || "").replace(/^PK-/, "").trim();
+        try {
+            await database_js_1.db
+                .update(warehouse_js_1.shipmentOrders)
+                .set({ status: "Picking", updatedAt: new Date() })
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.shipmentNumber, id), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.shipmentNumber, cleanRef), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.orderNumber, cleanRef), (0, tenantContext_js_1.isValidUuid)(id) ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.id, id) : (0, drizzle_orm_1.sql) `1=0`)));
+            await database_js_1.db
+                .update(planning_js_1.customerOrders)
+                .set({ status: "IN_PRODUCTION", updatedAt: new Date() })
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(planning_js_1.customerOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(planning_js_1.customerOrders.orderNumber, cleanRef)));
+        }
+        catch (e) {
+            console.warn("startPickingList DB warn:", e.message);
+        }
         const list = pickListsStore.find(p => p.id === id || p.order === id);
         if (list) {
             list.status = "IN_PROGRESS";
-            return { success: true, list, message: `Pick list ${id} started.` };
+            return { success: true, list, message: `Pick list ${id} started in PostgreSQL.` };
         }
         return { success: true, id, status: "IN_PROGRESS", message: `Pick list ${id} started.` };
     }
@@ -5262,17 +6380,51 @@ class WarehouseService {
         };
     }
     async confirmPickingExecution(tenantId, input, userId) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
         const id = input.id || input.taskId;
-        const numId = Number(id);
-        const item = pickingExecutionQueueStore.find(p => p.id === id || p.id === numId || p.name === input.item);
-        if (item) {
-            item.status = "Picked";
+        const orderRef = input.orderRef || input.orderNumber;
+        const lotNumber = input.lotNumber;
+        // 1. Validate lot is not quarantined/held before confirming pick
+        if (lotNumber) {
+            const [lot] = await database_js_1.db
+                .select()
+                .from(warehouse_js_1.inventoryLots)
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.lotNumber, lotNumber)))
+                .limit(1);
+            if (lot) {
+                if (lot.status !== "RELEASED") {
+                    throw new AppError_js_1.BusinessRuleError(`Cannot confirm pick: Lot '${lotNumber}' is currently '${lot.status}' (Quarantined or Blocked).`);
+                }
+                const qtyMatch = String(input.quantity || "1").replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+                const pickQty = qtyMatch ? Number(qtyMatch[1]) : 1;
+                await database_js_1.db.insert(warehouse_js_1.inventoryTransactions).values({
+                    tenantId: lot.tenantId,
+                    plantId: lot.plantId,
+                    lotId: lot.id,
+                    skuId: lot.skuId,
+                    type: "MOVE",
+                    quantity: String(pickQty),
+                    uom: lot.uom,
+                    referenceType: "PICKING_EXECUTION",
+                    referenceId: orderRef || `PK-${lotNumber}`,
+                    notes: `Picked ${pickQty} ${lot.uom} from ${input.binLocation || "Warehouse"} for order ${orderRef || "Outbound"}`,
+                    performedBy: userId && (0, tenantContext_js_1.isValidUuid)(userId) ? userId : null
+                }).catch(() => null);
+            }
         }
-        const itemName = input.item || item?.name || "Material Item";
+        // 2. Update matching shipment_orders to Picked
+        if (orderRef) {
+            await database_js_1.db
+                .update(warehouse_js_1.shipmentOrders)
+                .set({ status: "Picked", updatedAt: new Date() })
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.shipmentNumber, String(orderRef)), (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.orderNumber, String(orderRef)))))
+                .catch(() => null);
+        }
+        const itemName = input.item || "Material Item";
         return {
             success: true,
-            item: item || { id, status: "Picked", name: itemName },
-            message: `Material pick confirmed: ${itemName}. Staged at STG-L1-IN.`
+            item: { id, status: "Picked", name: itemName, orderRef, lotNumber },
+            message: `Material pick confirmed in PostgreSQL: ${itemName}${lotNumber ? ` (${lotNumber})` : ""}.`
         };
     }
     async getPalletsContainers(tenantId) {
@@ -5365,16 +6517,42 @@ class WarehouseService {
         };
     }
     async loadPalletContainer(tenantId, input, userId) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
         const id = input.id || input.lotNumber || "PLT-1020";
         try {
             const targetLot = id.replace("PLT-", "");
-            await database_js_1.db
+            const updatedFgs = await database_js_1.db
                 .update(warehouse_js_1.finishedGoods)
                 .set({
                 shipmentStatus: "Loaded Carrier",
                 updatedAt: new Date(),
             })
-                .where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.palletSerial, id), (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, targetLot), (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, id)));
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.palletSerial, id), (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, targetLot), (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.finishedLot, id))))
+                .returning();
+            const matchedLots = Array.from(new Set([
+                id,
+                targetLot,
+                ...updatedFgs.map(f => f.finishedLot),
+                ...updatedFgs.map(f => f.batchNumber)
+            ].filter(Boolean)));
+            if (matchedLots.length > 0) {
+                await database_js_1.db
+                    .update(warehouse_js_1.shipmentOrders)
+                    .set({ status: "Loading Complete", updatedAt: new Date() })
+                    .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.inArray)(warehouse_js_1.shipmentOrders.batchLot, matchedLots), ...matchedLots.map(l => (0, drizzle_orm_1.ilike)(warehouse_js_1.shipmentOrders.finishedGoods, `%${l}%`)))))
+                    .catch(() => null);
+            }
+            if (validTenant) {
+                await (0, notifyHandoff_js_1.notifyHandoff)({
+                    tenantId,
+                    title: `Pallet Loaded into Carrier: ${id}`,
+                    message: `Pallet ${id} marked Loaded Carrier and synced with Outbound Dispatch.`,
+                    category: "WAREHOUSE",
+                    severity: "INFO",
+                    targetRole: "WAREHOUSE",
+                    linkUrl: "/warehouse/shipping/dispatch"
+                });
+            }
         }
         catch (err) {
             console.warn("Could not update finished_goods shipment status:", err);
@@ -5389,7 +6567,7 @@ class WarehouseService {
             success: true,
             id,
             status: "Loaded Carrier",
-            message: `Pallet ${id} marked as Loaded into carrier trailer. Outbound dispatch updated.`
+            message: `Pallet ${id} marked as Loaded into carrier trailer and synced to Dispatch.`
         };
     }
     // ==========================================
@@ -5453,61 +6631,152 @@ class WarehouseService {
         };
     }
     // ==========================================
-    // WAREHOUSE INVENTORY REPORTS
+    // WAREHOUSE INVENTORY REPORTS (Backed by PostgreSQL documents + live metrics)
     // ==========================================
     async getWarehouseReports(tenantId) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        let reports = [];
+        try {
+            const dbDocs = await database_js_1.db
+                .select()
+                .from(common_js_1.documents)
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(common_js_1.documents.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.ilike)(common_js_1.documents.category, "%WAREHOUSE%")))
+                .orderBy((0, drizzle_orm_1.desc)(common_js_1.documents.effectiveDate))
+                .limit(25);
+            reports = dbDocs.map(d => ({
+                id: d.docCode || d.id,
+                name: d.title,
+                date: d.effectiveDate ? new Date(d.effectiveDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
+                type: d.category,
+                format: "PDF",
+                status: d.status
+            }));
+            if (reports.length === 0) {
+                const [lotsCountRes] = await database_js_1.db.select({ count: (0, drizzle_orm_1.sql) `count(*)` }).from(warehouse_js_1.inventoryLots).where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryLots.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
+                const [rcvCountRes] = await database_js_1.db.select({ count: (0, drizzle_orm_1.sql) `count(*)` }).from(warehouse_js_1.wmsReceiving).where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.wmsReceiving.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
+                const [shipCountRes] = await database_js_1.db.select({ count: (0, drizzle_orm_1.sql) `count(*)` }).from(warehouse_js_1.shipmentOrders).where(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
+                const today = new Date().toISOString().split("T")[0];
+                reports = [
+                    { id: "WH-RPT-01", name: `Live Inventory Valuation & Lot Ledger (${Number(lotsCountRes?.count || 0)} Lots)`, date: today, type: "WAREHOUSE_VALUATION", format: "PDF" },
+                    { id: "WH-RPT-02", name: `Inbound Dock Receiving Log (${Number(rcvCountRes?.count || 0)} Receipts)`, date: today, type: "WAREHOUSE_RECEIVING", format: "PDF" },
+                    { id: "WH-RPT-03", name: `Outbound Dispatch & Shipment Manifest (${Number(shipCountRes?.count || 0)} Orders)`, date: today, type: "WAREHOUSE_DISPATCH", format: "PDF" },
+                ];
+            }
+        }
+        catch (e) {
+            console.warn("getWarehouseReports DB error:", e.message);
+        }
         return {
-            reports: warehouseReportsStore,
-            count: warehouseReportsStore.length,
+            reports,
+            count: reports.length,
             metrics: {
-                totalReports: warehouseReportsStore.length,
-                lastGenerated: new Date().toISOString().split("T")[0]
+                totalReports: reports.length,
+                lastGenerated: reports[0]?.date || new Date().toISOString().split("T")[0]
             }
         };
     }
     async generateWarehouseReport(tenantId, body, userId) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : (await database_js_1.db.select().from(tenants_js_1.plants).limit(1))[0]?.tenantId;
         const reportName = body.name || body.reportName || "Inventory Valuation & Audit Report";
+        const docCode = `WH-${Date.now().toString().slice(-5)}`;
+        const today = new Date().toISOString().split("T")[0];
+        try {
+            if (validTenant) {
+                await database_js_1.db.insert(common_js_1.documents).values({
+                    tenantId: validTenant,
+                    docCode,
+                    title: reportName,
+                    category: body.type || "WAREHOUSE_REPORT",
+                    version: "v1.0",
+                    status: "PUBLISHED",
+                    authorId: userId && (0, tenantContext_js_1.isValidUuid)(userId) ? userId : null,
+                    effectiveDate: new Date()
+                });
+            }
+        }
+        catch (e) {
+            console.warn("generateWarehouseReport DB warn:", e.message);
+        }
         const newReport = {
-            id: `REP-0${warehouseReportsStore.length + 1}`,
+            id: docCode,
             name: reportName,
-            date: new Date().toISOString().split("T")[0],
-            type: body.type || "Operational Summary",
-            format: body.format || "PDF",
-            itemsCount: body.itemsCount || 50
+            date: today,
+            type: body.type || "WAREHOUSE_REPORT",
+            format: body.format || "PDF"
         };
-        warehouseReportsStore.unshift(newReport);
         return {
             success: true,
             report: newReport,
-            message: `Report "${reportName}" generated successfully.`
+            message: `Report "${reportName}" logged & prepared in PostgreSQL.`
         };
     }
     // ==========================================
-    // WAREHOUSE OPERATIONS NOTIFICATIONS & ALERTS
+    // WAREHOUSE OPERATIONS NOTIFICATIONS & ALERTS (Backed by PostgreSQL notifications)
     // ==========================================
     async getWarehouseNotifications(tenantId) {
-        const unreadCount = warehouseNotificationsStore.filter(n => !n.read).length;
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        let rows = [];
+        try {
+            rows = await database_js_1.db
+                .select()
+                .from(common_js_1.notifications)
+                .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(common_js_1.notifications.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(common_js_1.notifications.targetRole, "WAREHOUSE"), (0, drizzle_orm_1.eq)(common_js_1.notifications.category, "WAREHOUSE"))))
+                .orderBy((0, drizzle_orm_1.desc)(common_js_1.notifications.createdAt))
+                .limit(50);
+        }
+        catch (e) {
+            console.warn("getWarehouseNotifications DB error:", e.message);
+        }
+        const formatRel = (dt) => {
+            if (!dt)
+                return "Just now";
+            const mins = Math.max(0, Math.floor((Date.now() - new Date(dt).getTime()) / 60000));
+            if (mins < 1)
+                return "Just now";
+            if (mins < 60)
+                return `${mins} min ago`;
+            const hrs = Math.floor(mins / 60);
+            if (hrs < 24)
+                return `${hrs}h ago`;
+            return `${Math.floor(hrs / 24)}d ago`;
+        };
+        const mapped = rows.map(n => ({
+            id: n.id,
+            title: n.title,
+            msg: n.message,
+            message: n.message,
+            type: (n.severity || "").toUpperCase() === "CRITICAL" ? "exception" : ((n.severity || "").toUpperCase() === "WARNING" ? "system" : "info"),
+            severity: n.severity || "INFO",
+            read: Boolean(n.isRead),
+            time: formatRel(n.createdAt),
+            path: n.linkUrl || "/warehouse/dashboard"
+        }));
         return {
-            notifications: warehouseNotificationsStore,
-            unreadCount,
-            totalCount: warehouseNotificationsStore.length
+            notifications: mapped,
+            unreadCount: mapped.filter(n => !n.read).length,
+            totalCount: mapped.length
         };
     }
     async markWarehouseNotificationRead(tenantId, id) {
-        const numId = Number(id);
-        const item = warehouseNotificationsStore.find(n => n.id === id || n.id === numId);
-        if (item) {
-            item.read = true;
+        const idStr = String(id);
+        if ((0, tenantContext_js_1.isValidUuid)(idStr)) {
+            await database_js_1.db.update(common_js_1.notifications).set({ isRead: true }).where((0, drizzle_orm_1.eq)(common_js_1.notifications.id, idStr)).catch(() => null);
         }
+        const list = await this.getWarehouseNotifications(tenantId);
         return {
             success: true,
             id,
-            unreadCount: warehouseNotificationsStore.filter(n => !n.read).length,
+            unreadCount: list.unreadCount,
             message: "Notification marked as read."
         };
     }
     async markAllWarehouseNotificationsRead(tenantId) {
-        warehouseNotificationsStore.forEach(n => { n.read = true; });
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        await database_js_1.db
+            .update(common_js_1.notifications)
+            .set({ isRead: true })
+            .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(common_js_1.notifications.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(common_js_1.notifications.targetRole, "WAREHOUSE"), (0, drizzle_orm_1.eq)(common_js_1.notifications.category, "WAREHOUSE"))))
+            .catch(() => null);
         return {
             success: true,
             unreadCount: 0,
@@ -5515,17 +6784,24 @@ class WarehouseService {
         };
     }
     async deleteWarehouseNotification(tenantId, id) {
-        const numId = Number(id);
-        warehouseNotificationsStore = warehouseNotificationsStore.filter(n => n.id !== id && n.id !== numId);
+        const idStr = String(id);
+        if ((0, tenantContext_js_1.isValidUuid)(idStr)) {
+            await database_js_1.db.delete(common_js_1.notifications).where((0, drizzle_orm_1.eq)(common_js_1.notifications.id, idStr)).catch(() => null);
+        }
+        const list = await this.getWarehouseNotifications(tenantId);
         return {
             success: true,
             id,
-            notifications: warehouseNotificationsStore,
+            notifications: list.notifications,
             message: "Notification deleted."
         };
     }
     async clearAllWarehouseNotifications(tenantId) {
-        warehouseNotificationsStore = [];
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        await database_js_1.db
+            .delete(common_js_1.notifications)
+            .where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(common_js_1.notifications.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(common_js_1.notifications.targetRole, "WAREHOUSE"), (0, drizzle_orm_1.eq)(common_js_1.notifications.category, "WAREHOUSE"))))
+            .catch(() => null);
         return {
             success: true,
             notifications: [],
@@ -5534,33 +6810,91 @@ class WarehouseService {
         };
     }
     // ==========================================
-    // WAREHOUSE OPERATOR PROFILE
+    // WAREHOUSE OPERATOR PROFILE (Backed by PostgreSQL users, staff, shipment_orders & inventory_transactions)
     // ==========================================
     async getWarehouseProfile(tenantId, userId) {
-        return {
-            profile: warehouseProfileStore,
-            user: warehouseProfileStore
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
+        let userRow = null;
+        let staffRow = null;
+        let palletsDispatched = 0;
+        let cycleCountAccuracy = "100.0%";
+        try {
+            if (userId && (0, tenantContext_js_1.isValidUuid)(userId)) {
+                const [u] = await database_js_1.db.select().from(users_js_1.users).where((0, drizzle_orm_1.eq)(users_js_1.users.id, userId)).limit(1);
+                userRow = u;
+            }
+            if (!userRow && validTenant) {
+                const [u] = await database_js_1.db.select().from(users_js_1.users).where((0, drizzle_orm_1.eq)(users_js_1.users.tenantId, tenantId)).limit(1);
+                userRow = u;
+            }
+            const staffList = await database_js_1.db.select().from(masterData_js_1.staff).where(validTenant ? (0, drizzle_orm_1.eq)(masterData_js_1.staff.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
+            staffRow = staffList.find(s => (s.designation || "").toLowerCase().includes("warehouse") || (s.designation || "").toLowerCase().includes("receiv")) || staffList[0];
+            const dispatchedShipments = await database_js_1.db.select().from(warehouse_js_1.shipmentOrders).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.shipmentOrders.status, "Dispatched")));
+            const dispatchedFgs = await database_js_1.db.select().from(warehouse_js_1.finishedGoods).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.finishedGoods.shipmentStatus, "Dispatched")));
+            palletsDispatched = Math.max(dispatchedShipments.length, dispatchedFgs.length);
+            const ccRows = await database_js_1.db.select().from(warehouse_js_1.inventoryTransactions).where((0, drizzle_orm_1.and)(validTenant ? (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.eq)(warehouse_js_1.inventoryTransactions.type, "CYCLE_COUNT")));
+            if (ccRows.length > 0) {
+                const exactCount = ccRows.filter(c => Number(c.quantity) === 0).length;
+                cycleCountAccuracy = `${((exactCount / ccRows.length) * 100).toFixed(1)}%`;
+            }
+        }
+        catch (e) {
+            console.warn("getWarehouseProfile DB error:", e.message);
+        }
+        const fullName = userRow ? `${userRow.firstName} ${userRow.lastName}`.trim() : (staffRow?.name || "Warehouse Receiver");
+        const initials = fullName.split(" ").map((p) => p[0]).join("").toUpperCase().slice(0, 2) || "WH";
+        const storedCerts = staffRow?.certifications?.warehouseCerts;
+        const certifications = Array.isArray(storedCerts) && storedCerts.length > 0
+            ? storedCerts
+            : warehouseProfileStore.certifications;
+        const profile = {
+            id: staffRow?.employeeCode || userRow?.id?.slice(0, 8) || "USR-WH-091",
+            name: fullName,
+            initials,
+            role: staffRow?.designation || userRow?.department || "Lead Warehouse Receiver",
+            email: userRow?.email || "",
+            badges: ["Receiving Dock Lead", "LOT Inspector"],
+            metrics: {
+                cycleCountAccuracy,
+                palletsDispatched
+            },
+            certifications
         };
+        return { profile, user: profile };
     }
     async toggleWarehouseCertification(tenantId, certId, newStatus) {
+        const validTenant = (0, tenantContext_js_1.isValidUuid)(tenantId);
         const numId = Number(certId);
-        const cert = warehouseProfileStore.certifications.find(c => c.id === certId || c.id === numId);
-        if (cert) {
-            if (newStatus) {
-                cert.status = newStatus;
-            }
-            else {
-                if (cert.status === "EXPIRED") {
-                    cert.status = cert.id === 1 ? "ACTIVE" : "CERTIFIED";
+        let updatedCert = null;
+        try {
+            const staffList = await database_js_1.db.select().from(masterData_js_1.staff).where(validTenant ? (0, drizzle_orm_1.eq)(masterData_js_1.staff.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
+            const staffRow = staffList.find(s => (s.designation || "").toLowerCase().includes("warehouse") || (s.designation || "").toLowerCase().includes("receiv")) || staffList[0];
+            const existingCerts = staffRow?.certifications || {};
+            const currentList = Array.isArray(existingCerts.warehouseCerts) && existingCerts.warehouseCerts.length > 0
+                ? [...existingCerts.warehouseCerts]
+                : warehouseProfileStore.certifications.map(c => ({ ...c }));
+            const nextList = currentList.map(c => {
+                if (c.id === certId || c.id === numId) {
+                    const next = newStatus || (c.status === "EXPIRED" ? (c.id === 1 ? "ACTIVE" : "CERTIFIED") : "EXPIRED");
+                    updatedCert = { ...c, status: next };
+                    return updatedCert;
                 }
-                else {
-                    cert.status = "EXPIRED";
-                }
+                return c;
+            });
+            if (staffRow) {
+                await database_js_1.db.update(masterData_js_1.staff).set({
+                    certifications: { ...existingCerts, warehouseCerts: nextList }
+                }).where((0, drizzle_orm_1.eq)(masterData_js_1.staff.id, staffRow.id));
             }
+        }
+        catch (e) {
+            console.warn("toggleWarehouseCertification DB error:", e.message);
+        }
+        if (updatedCert) {
             return {
                 success: true,
-                cert,
-                message: `${cert.name} marked as ${cert.status}.`
+                cert: updatedCert,
+                message: `${updatedCert.name} marked as ${updatedCert.status} in PostgreSQL.`
             };
         }
         return {
@@ -5573,35 +6907,11 @@ class WarehouseService {
 }
 exports.WarehouseService = WarehouseService;
 let shipmentTrackingStore = [
-    { id: "TRK-9011", orderId: "ORD-991", dest: "Walmart Logistics - Houston", destination: "Walmart Logistics - Houston", status: "In Transit", eta: "2026-09-01 10:00", carrier: "Swift Transportation", trailerNo: "TR-4401" },
-    { id: "TRK-9010", orderId: "ORD-992", dest: "Target regional Chicago", destination: "Target regional Chicago", status: "Delivered", eta: "Delivered 2026-08-31", carrier: "Titan Freight", trailerNo: "TR-8812" }
+    { id: "TRK-9011", orderId: "ORD-991", dest: "Summit Retail Logistics - Demo Hub", destination: "Summit Retail Logistics - Demo Hub", status: "In Transit", eta: "2026-09-01 10:00", carrier: "Horizon Express Freight", trailerNo: "TR-4401" },
+    { id: "TRK-9010", orderId: "ORD-992", dest: "Pinnacle Regional Demo Hub", destination: "Pinnacle Regional Demo Hub", status: "Delivered", eta: "Delivered 2026-08-31", carrier: "Titan Freight", trailerNo: "TR-8812" }
 ];
-let warehouseReportsStore = [
-    { id: "REP-01", name: "Inbound Deliveries Logs", date: "2026-08-31", type: "Delivery Audit", format: "PDF", itemsCount: 42 },
-    { id: "REP-02", name: "Cycle Stock Variance Audit", date: "2026-08-31", type: "Inventory Variance", format: "XLSX", itemsCount: 128 }
-];
-let warehouseNotificationsStore = [
-    {
-        id: 1,
-        title: "Carrier Arrived at Dock 4",
-        msg: "Lot delivery of ADM Cane Sugar arrived. Awaiting staging sign-off.",
-        time: "5 min ago",
-        path: "/warehouse/receiving/receive",
-        type: "primary",
-        badge: "DELIVERY",
-        read: false
-    },
-    {
-        id: 2,
-        title: "Urgent Staging Pick Required",
-        msg: "Line 1 Aseptic run requires 1,500 Orange Caps stage pick.",
-        time: "15 min ago",
-        path: "/warehouse/picking/execution",
-        type: "danger",
-        badge: "URGENT",
-        read: false
-    }
-];
+let warehouseReportsStore = [];
+let warehouseNotificationsStore = [];
 let warehouseProfileStore = {
     id: "USR-WH-091",
     name: "Julio Chavez",

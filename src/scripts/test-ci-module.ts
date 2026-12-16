@@ -101,7 +101,7 @@ async function runTests() {
         type: "SCADA Trend",
         title: "Steam Manifold Pressure Plunge",
         details: "Pressure plunged from 6.2 bar to 2.8 bar.",
-        uploadedBy: "David Markov",
+        uploadedBy: "Marcus Vance",
       }),
     });
     const json = (await res.json()) as any;
@@ -173,7 +173,7 @@ async function runTests() {
         rcaId: testRcaId,
         description: "Replace EPDM diaphragm with Viton High-Temp fluoroelastomer.",
         actionType: "Corrective",
-        owner: "David Markov",
+        owner: "Marcus Vance",
         priority: "High",
         dueDate: "2026-09-30",
       }),

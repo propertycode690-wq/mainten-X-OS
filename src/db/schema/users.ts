@@ -13,6 +13,11 @@ export const users = pgTable("users", {
   digitalSignaturePinHash: varchar("digital_signature_pin_hash", { length: 255 }),
   isMasterAdmin: boolean("is_master_admin").default(false).notNull(),
   department: varchar("department", { length: 255 }),
+  departmentId: uuid("department_id"),
+  plantLocation: varchar("plant_location", { length: 255 }),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "set null" }),
+  roleId: uuid("role_id"),
+  shift: varchar("shift", { length: 100 }),
   status: varchar("status", { length: 50 }).default("ACTIVE").notNull(),
   lastLoginAt: timestamp("last_login_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -66,9 +71,12 @@ export const userInvitations = pgTable("user_invitations", {
   id: varchar("id", { length: 50 }).primaryKey(), // e.g. "INV-101"
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   email: varchar("email", { length: 255 }).notNull(),
-  role: varchar("role", { length: 255 }).notNull().default("Quality Analyst"),
+  role: varchar("role", { length: 255 }).notNull().default("Quality / QA"),
+  roleId: uuid("role_id"),
   department: varchar("department", { length: 255 }).default("Quality"),
-  invitedBy: varchar("invited_by", { length: 255 }).default("Ronald Robinson"),
+  departmentId: uuid("department_id"),
+  plantId: uuid("plant_id").references(() => plants.id, { onDelete: "set null" }),
+  invitedBy: varchar("invited_by", { length: 255 }).default("Sarah Jenkins"),
   sentDate: varchar("sent_date", { length: 20 }).notNull(), // ISO date string YYYY-MM-DD
   status: varchar("status", { length: 50 }).default("Pending").notNull(), // "Pending" | "Accepted" | "Revoked"
   createdAt: timestamp("created_at").defaultNow().notNull(),

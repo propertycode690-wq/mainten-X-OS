@@ -1,6 +1,6 @@
 import { db } from "../../../config/database.js";
-import { machineTelemetry, iotGateways } from "../../../db/schema/index.js";
-import { eq, desc } from "drizzle-orm";
+import { machineTelemetry, iotGateways, notifications, assets } from "../../../db/schema/index.js";
+import { eq, desc, or } from "drizzle-orm";
 import { TelemetryNormalizer, NormalizedMachineEvent } from "../normalizers/telemetryNormalizer.js";
 import { OpcUaAdapter } from "../adapters/opcua.adapter.js";
 import { MqttAdapter } from "../adapters/mqtt.adapter.js";
@@ -19,6 +19,7 @@ export class MachineDataService {
   private isSimulatorRunning = false;
   private dbIngestPaused = false;
   private lastDiskWarnTime = 0;
+  private lastAlarmNotifByAsset: Map<string, number> = new Map();
 
   constructor() {
     this.opcuaAdapter = new OpcUaAdapter();
@@ -32,11 +33,9 @@ export class MachineDataService {
     this.modbusAdapter.onData((payload) => this.ingest(payload));
     this.simulatorAdapter.onData((payload) => this.ingest(payload));
 
-    // Seed initial cache with baseline nominal data
-    this.seedInitialCache();
-
-    // Auto-start simulator if enabled in env
+    // Auto-start simulator and seed baseline cache only if explicitly enabled
     if (process.env.IOT_SIMULATOR_ENABLED !== "false") {
+      this.seedInitialCache();
       this.startSimulator().catch((e) => console.warn("Failed to auto-start simulator:", e.message));
     }
   }
@@ -72,6 +71,34 @@ export class MachineDataService {
     }
     if (event.temperature > 75.0) {
       event.alarm = `HIGH TEMPERATURE ALERT: ${event.temperature}°C exceeds 75°C limit on ${event.assetCode}`;
+    }
+
+    // 1b. Persist IoT threshold alarms into notifications (throttled per asset every 5 mins)
+    if (event.alarm && !this.dbIngestPaused) {
+      const now = Date.now();
+      const lastNotif = this.lastAlarmNotifByAsset.get(event.assetCode) || 0;
+      if (now - lastNotif > 5 * 60 * 1000) {
+        this.lastAlarmNotifByAsset.set(event.assetCode, now);
+        db.select({ tenantId: assets.tenantId, plantId: assets.plantId, name: assets.name })
+          .from(assets)
+          .where(or(eq(assets.assetCode, event.assetCode), eq(assets.assetId, event.assetCode)))
+          .limit(1)
+          .then(([matchedAsset]) => {
+            if (!matchedAsset?.tenantId) return;
+            return db.insert(notifications).values({
+              tenantId: matchedAsset.tenantId,
+              plantId: matchedAsset.plantId || undefined,
+              title: `IoT Telemetry Alert: ${matchedAsset.name || event.assetCode}`,
+              message: event.alarm!,
+              category: "IoT Telemetry",
+              severity: "WARNING",
+              targetRole: "MAINTENANCE",
+              isRead: false,
+              linkUrl: "/machine-iot",
+            });
+          })
+          .catch(() => {});
+      }
     }
 
     // 2. Cache latest event in-memory for zero-latency retrieval

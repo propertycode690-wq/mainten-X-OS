@@ -76,6 +76,36 @@ class CIController {
         const data = await ci_service_js_1.ciService.listEvidence(rcaId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
     }
+    async uploadEvidenceFile(request, reply) {
+        const body = (request.body || {});
+        if (!body.fileName || !body.base64Data) {
+            return reply.status(400).send({ success: false, message: "fileName and base64Data are required" });
+        }
+        const data = await ci_service_js_1.ciService.saveUploadedEvidenceFile({
+            fileName: body.fileName,
+            mimeType: body.mimeType,
+            base64Data: body.base64Data,
+        });
+        return reply.status(201).send((0, responseFormatter_js_1.formatSuccess)(data, "File uploaded successfully"));
+    }
+    async getEvidenceFile(request, reply) {
+        const fs = await import("fs");
+        const path = await import("path");
+        const fullPath = ci_service_js_1.ciService.getUploadedEvidenceFilePath(request.params.filename);
+        const ext = path.extname(fullPath).toLowerCase();
+        const mimeMap = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".pdf": "application/pdf",
+            ".csv": "text/csv",
+            ".txt": "text/plain",
+            ".xls": "application/vnd.ms-excel",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        };
+        reply.header("Content-Type", mimeMap[ext] || "application/octet-stream");
+        return reply.send(fs.createReadStream(fullPath));
+    }
     async createEvidence(request, reply) {
         const ctx = this.getUserContext(request);
         const data = await ci_service_js_1.ciService.createEvidence(request.body, ctx);

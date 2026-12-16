@@ -28,7 +28,11 @@ export class AdminController {
   async provisionUser(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user;
     const input = provisionUserSchema.parse(request.body);
-    const newUser = await adminService.provisionUser(user?.tenantId, input);
+    const newUser = await adminService.provisionUser(user?.tenantId, {
+      ...input,
+      _actorRole: user?.role,
+      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+    } as any);
     return reply.status(201).send(newUser);
   }
 
@@ -151,7 +155,11 @@ export class AdminController {
   async createRole(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user;
     const input = createRoleSchema.parse(request.body);
-    const newRole = await adminService.createRole(user?.tenantId, input);
+    const newRole = await adminService.createRole(user?.tenantId, {
+      ...input,
+      _actorRole: user?.role,
+      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+    } as any);
     return reply.status(201).send(newRole);
   }
 
@@ -159,14 +167,21 @@ export class AdminController {
     const user = (request as any).user;
     const { id } = request.params as { id: string };
     const input = updateRoleSchema.parse(request.body);
-    const updated = await adminService.updateRole(user?.tenantId, id, input);
+    const updated = await adminService.updateRole(user?.tenantId, id, {
+      ...input,
+      _actorRole: user?.role,
+      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+    } as any);
     return reply.status(200).send(updated);
   }
 
   async deleteRole(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user;
     const { id } = request.params as { id: string };
-    const result = await adminService.deleteRole(user?.tenantId, id);
+    const result = await adminService.deleteRole(user?.tenantId, id, {
+      actorRole: user?.role,
+      actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+    });
     return reply.status(200).send(result);
   }
 

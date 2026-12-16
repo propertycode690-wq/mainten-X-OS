@@ -375,12 +375,12 @@ async function runPlantManagerTests() {
             method: "PATCH",
             headers,
             body: JSON.stringify({
-                owner: "David Markov (Maint Lead)",
+                owner: "Marcus Vance (Maint Lead)",
                 escalationLevel: "L2 - Engineering",
             }),
         });
         const json = (await res.json());
-        if (!res.ok || json.data?.owner !== "David Markov (Maint Lead)")
+        if (!res.ok || json.data?.owner !== "Marcus Vance (Maint Lead)")
             throw new Error(JSON.stringify(json));
     });
     await testEndpoint("PATCH /exceptions/:id/resolve (Resolve Exception)", async () => {

@@ -17,7 +17,7 @@ export async function runQaGovernanceMigration() {
       ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS inv_id VARCHAR(100);
       ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS deviation_id VARCHAR(100);
       ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS root_cause TEXT;
-      ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS assigned_to_name VARCHAR(150) DEFAULT 'Stephanie Kuzmych';
+      ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS assigned_to_name VARCHAR(150) DEFAULT 'Dr. Rachel Thorne';
       ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS effectiveness_rate VARCHAR(50) DEFAULT '98.5%';
       ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS target_date VARCHAR(50);
       ALTER TABLE public.capa_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
@@ -94,7 +94,7 @@ export async function runQaGovernanceMigration() {
       CREATE TABLE IF NOT EXISTS public.qa_profiles (
         id SERIAL PRIMARY KEY,
         tenant_id UUID UNIQUE,
-        name VARCHAR(150) DEFAULT 'Stephanie Kuzmych',
+        name VARCHAR(150) DEFAULT 'Dr. Rachel Thorne',
         role VARCHAR(150) DEFAULT 'Quality Assurance Lead',
         badge_title VARCHAR(150) DEFAULT 'QA SIGNATORY AUTHORITY',
         sub_badge VARCHAR(150) DEFAULT 'CCP AUDITOR',

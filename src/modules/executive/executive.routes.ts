@@ -1,9 +1,13 @@
 import { FastifyInstance } from "fastify";
 import { executiveController } from "./executive.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
+import { authorizeRoles } from "../../middleware/authorize.js";
 
 export async function executiveRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
+  fastify.addHook("preHandler", authorizeRoles([
+    "executive", "plant_manager", "admin", "company_admin", "system_admin", "super_admin", "master_admin",
+  ]));
 
   fastify.get("/dashboard", { schema: { tags: ["Executive"], summary: "Get Executive Dashboard Overview" } }, executiveController.getDashboardSummary.bind(executiveController));
   fastify.post("/dashboard/sync", { schema: { tags: ["Executive"], summary: "Sync Executive Portfolio Data" } }, executiveController.syncDashboardData.bind(executiveController));

@@ -37,7 +37,28 @@ export class ExceptionsService {
       query += ` ORDER BY CASE WHEN status != 'Resolved' THEN 0 ELSE 1 END, created_at DESC;`;
 
       const res = await client.query(query, params);
-      return res.rows;
+      const assetRes = await client.query(`SELECT id::text as id, name FROM assets WHERE tenant_id = $1::uuid;`, [tenantId]);
+      const assetNameMap = new Map<string, string>();
+      for (const a of assetRes.rows) {
+        assetNameMap.set(a.id, a.name);
+      }
+
+      return res.rows.map((e: any) => {
+        let title = e.title || '';
+        let assetOrOrder = e.assetOrOrder || '';
+        if (assetOrOrder && assetNameMap.has(assetOrOrder)) {
+          assetOrOrder = assetNameMap.get(assetOrOrder)!;
+        }
+        const uuidMatch = title.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+        if (uuidMatch && assetNameMap.has(uuidMatch[0])) {
+          title = title.replace(uuidMatch[0], assetNameMap.get(uuidMatch[0])!);
+        }
+        return {
+          ...e,
+          title,
+          assetOrOrder: assetOrOrder || 'N/A',
+        };
+      });
     } finally {
       client.release();
     }
@@ -76,8 +97,12 @@ export class ExceptionsService {
   }) {
     const client = await pool.connect();
     try {
-      const countRes = await client.query(`SELECT count(*) FROM pm_exceptions;`);
-      const newId = `EX-2026-${100 + Number(countRes.rows[0].count) + 1}`;
+      const maxRes = await client.query(
+        `SELECT COALESCE(MAX(CAST(SUBSTRING(id FROM 'EX-2026-([0-9]+)') AS INTEGER)), 100) + 1 as next_num
+         FROM pm_exceptions
+         WHERE id ~ '^EX-2026-[0-9]+$';`
+      );
+      const newId = `EX-2026-${maxRes.rows[0].next_num}`;
       const resolvedTenantId = input.tenantId && isValidUuid(input.tenantId) ? input.tenantId : null;
 
       const res = await client.query(`

@@ -330,7 +330,10 @@ class DashboardsController {
     }
     async acknowledgeWorkInstructions(request, reply) {
         const body = request.body || {};
-        const data = await dashboards_service_js_1.dashboardsService.acknowledgeWorkInstructions(request.user.tenantId, body);
+        const data = await dashboards_service_js_1.dashboardsService.acknowledgeWorkInstructions(request.user.tenantId, {
+            ...body,
+            userId: request.user.userId,
+        });
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     // ─── Operator Production Entry ─────────────────────────────────────────────
@@ -446,7 +449,10 @@ class DashboardsController {
     async submitShiftHandoff(request, reply) {
         const body = request.body || {};
         const tenantId = request.user?.tenantId || request.user?.tenant_id || "";
-        const data = await dashboards_service_js_1.dashboardsService.submitShiftHandoff(tenantId, body);
+        const data = await dashboards_service_js_1.dashboardsService.submitShiftHandoff(tenantId, {
+            ...body,
+            userId: request.user?.userId,
+        });
         return reply.code(201).send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     // ─── Operator Notifications ─────────────────────────────────────────────────
@@ -478,7 +484,7 @@ class DashboardsController {
     }
     // ─── Operator Profile ────────────────────────────────────────────────────────
     async getOperatorProfile(request, reply) {
-        const data = await dashboards_service_js_1.dashboardsService.getOperatorProfile(request.user.tenantId);
+        const data = await dashboards_service_js_1.dashboardsService.getOperatorProfile(request.user.tenantId, request.user);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
     }
     async updateOperatorProfile(request, reply) {
@@ -685,7 +691,7 @@ class DashboardsController {
     }
     async createSupervisorHold(request, reply) {
         const body = request.body || {};
-        const data = await dashboards_service_js_1.dashboardsService.createSupervisorHold(request.user.tenantId, body);
+        const data = await dashboards_service_js_1.dashboardsService.createSupervisorHold(request.user.tenantId, body, request.user?.userId);
         return reply.code(201).send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     async addSupervisorHoldNote(request, reply) {
@@ -697,18 +703,18 @@ class DashboardsController {
     async requestSupervisorHoldRework(request, reply) {
         const { id } = request.params;
         const body = request.body || {};
-        const data = await dashboards_service_js_1.dashboardsService.requestSupervisorHoldRework(request.user.tenantId, id, body);
+        const data = await dashboards_service_js_1.dashboardsService.requestSupervisorHoldRework(request.user.tenantId, id, body, request.user?.userId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     async authorizeSupervisorHoldRelease(request, reply) {
         const { id } = request.params;
         const body = request.body || {};
-        const data = await dashboards_service_js_1.dashboardsService.authorizeSupervisorHoldRelease(request.user.tenantId, id, body);
+        const data = await dashboards_service_js_1.dashboardsService.authorizeSupervisorHoldRelease(request.user.tenantId, id, body, request.user?.userId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     async scrapSupervisorHoldBatch(request, reply) {
         const { id } = request.params;
-        const data = await dashboards_service_js_1.dashboardsService.scrapSupervisorHoldBatch(request.user.tenantId, id);
+        const data = await dashboards_service_js_1.dashboardsService.scrapSupervisorHoldBatch(request.user.tenantId, id, request.user?.userId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     // ─── Operations Supervisor Departmental Recovery Steering ─────────────────
@@ -782,7 +788,7 @@ class DashboardsController {
     }
     async printSupervisorReport(request, reply) {
         const { id } = request.params;
-        const data = await dashboards_service_js_1.dashboardsService.printSupervisorReport(request.user.tenantId, id);
+        const data = await dashboards_service_js_1.dashboardsService.printSupervisorReport(request.user.tenantId, id, request.user?.userId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     // ─── Operations Supervisor Notifications ───────────────────────────────────

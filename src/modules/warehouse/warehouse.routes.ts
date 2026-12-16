@@ -1,9 +1,14 @@
 import { FastifyInstance } from "fastify";
 import { warehouseController } from "./warehouse.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
+import { authorizeRoles } from "../../middleware/authorize.js";
 
 export async function warehouseRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
+  fastify.addHook("preHandler", authorizeRoles([
+    "warehouse", "plant_manager", "supervisor", "line_lead", "operator", "planner",
+    "admin", "company_admin", "system_admin", "super_admin", "master_admin",
+  ]));
 
   fastify.get("/lots", { schema: { tags: ["Warehouse & WMS"], summary: "List Inventory Lots (Raw, Packaging, Finished Goods)" } }, warehouseController.getLots.bind(warehouseController));
   fastify.post("/lots", { schema: { tags: ["Warehouse & WMS"], summary: "Create / Receive New Lot" } }, warehouseController.createLot.bind(warehouseController));
@@ -154,6 +159,7 @@ export async function warehouseRoutes(fastify: FastifyInstance) {
 
   // Pallets & Cargo Containers
   fastify.get("/pallets-containers", { schema: { tags: ["Warehouse & Shipping"], summary: "List Staged & Loaded Pallets / Containers" } }, warehouseController.getPalletsContainers.bind(warehouseController));
+  fastify.post("/pallets-containers", { schema: { tags: ["Warehouse & Shipping"], summary: "Create / Register Pallet Container" } }, warehouseController.createPalletContainer.bind(warehouseController));
   fastify.get("/picking/pallets", { schema: { tags: ["Warehouse & Shipping"], summary: "List Staged Pallets (Alias)" } }, warehouseController.getPalletsContainers.bind(warehouseController));
   fastify.post("/pallets-containers/load", { schema: { tags: ["Warehouse & Shipping"], summary: "Load Cargo Pallet into Carrier Trailer" } }, warehouseController.loadPalletContainer.bind(warehouseController));
   fastify.post("/pallets-containers/:id/load", { schema: { tags: ["Warehouse & Shipping"], summary: "Load Specific Cargo Pallet" } }, warehouseController.loadPalletContainer.bind(warehouseController));

@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const database_js_1 = require("../config/database.js");
 const drizzle_orm_1 = require("drizzle-orm");
 async function checkAndClean() {
-    console.log('=== DATABASE INTEGRITY AUDIT FOR MEAT COMPANY 1 ===\n');
+    console.log('=== DATABASE INTEGRITY AUDIT FOR DEMO MANUFACTURING CORP. ===\n');
     // 1. Check users
     const usersRes = await database_js_1.db.execute((0, drizzle_orm_1.sql) `SELECT id, email, first_name, last_name, department FROM public.users ORDER BY email ASC`);
     console.log(`Users (${usersRes.rows.length}):`);

@@ -37,8 +37,12 @@ exports.ciRcaEvidence = (0, pg_core_1.pgTable)("ci_rca_evidence", {
     title: (0, pg_core_1.varchar)("title", { length: 255 }).notNull(),
     details: (0, pg_core_1.text)("details").notNull(),
     fileUrl: (0, pg_core_1.text)("file_url"),
+    sampleId: (0, pg_core_1.varchar)("sample_id", { length: 100 }),
     uploadedBy: (0, pg_core_1.varchar)("uploaded_by", { length: 255 }).notNull(),
     date: (0, pg_core_1.varchar)("date", { length: 50 }).notNull(),
+    updatedBy: (0, pg_core_1.varchar)("updated_by", { length: 255 }),
+    updatedAt: (0, pg_core_1.timestamp)("updated_at"),
+    activityHistory: (0, pg_core_1.jsonb)("activity_history").default([]),
     createdAt: (0, pg_core_1.timestamp)("created_at").defaultNow().notNull(),
 });
 // 3. RCA Hypotheses & Cause Validation

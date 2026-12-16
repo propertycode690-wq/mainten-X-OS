@@ -1,8 +1,13 @@
+import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { db, pool } from "../../config/database.js";
-import { users, roles, userRoles, plants, productionLines, skus, tenants, auditLogs, userInvitations, permissions, rolePermissions, approvalRules, dataMigrationBatches, systemGovernanceReports } from "../../db/schema/index.js";
+import { users, roles, userRoles, plants, departments, productionLines, skus, tenants, auditLogs, userInvitations, permissions, rolePermissions, approvalRules, dataMigrationBatches, systemGovernanceReports } from "../../db/schema/index.js";
 import { eq, sql, inArray, desc, and, or, isNull } from "drizzle-orm";
-import { ValidationError, ConflictError, NotFoundError } from "../../shared/errors/AppError.js";
+import { ValidationError, ConflictError, NotFoundError, ForbiddenError } from "../../shared/errors/AppError.js";
+import { normalizeRoleDisplayName, resolveRoleCodeFromInput, isPrivilegedRole } from "../../shared/utils/roleNormalizer.js";
+
+const isUuidString = (v: unknown): v is string =>
+  typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim());
 
 function formatAuditTime(rawDate: any): string {
   if (!rawDate) return "Just now";
@@ -53,7 +58,7 @@ let inMemoryInvitations: InvitationRecord[] = [
     email: "clara.oswald@flowstate.io",
     role: "Quality Analyst",
     department: "Quality",
-    invitedBy: "Ronald Robinson",
+    invitedBy: "Sarah Jenkins",
     sentDate: "2026-08-30",
     status: "Pending",
   },
@@ -63,7 +68,7 @@ let inMemoryInvitations: InvitationRecord[] = [
     email: "james.holden@flowstate.io",
     role: "Controls Engineer",
     department: "Maintenance",
-    invitedBy: "Ronald Robinson",
+    invitedBy: "Sarah Jenkins",
     sentDate: "2026-08-31",
     status: "Pending",
   },
@@ -78,6 +83,7 @@ let inMemoryRoles: any[] = [];
 
 export class AdminService {
   async getDashboardMetrics(tenantId?: string) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required for Admin dashboard metrics.");
     let dbLatencyMs = 22;
     let userList: any[] = [];
     let roleList: any[] = [];
@@ -85,28 +91,14 @@ export class AdminService {
     let lineList: any[] = [];
     let skuList: any[] = [];
 
-    try {
-      const startTime = Date.now();
-      await db.execute(sql`SELECT 1`);
-      dbLatencyMs = Date.now() - startTime;
-      userList = tenantId
-        ? await db.select().from(users).where(eq(users.tenantId, tenantId))
-        : await db.select().from(users);
-      roleList = tenantId
-        ? await db.select().from(roles).where(eq(roles.tenantId, tenantId))
-        : await db.select().from(roles);
-      plantList = tenantId
-        ? await db.select().from(plants).where(eq(plants.tenantId, tenantId))
-        : await db.select().from(plants);
-      lineList = tenantId
-        ? await db.select().from(productionLines).where(eq(productionLines.tenantId, tenantId))
-        : await db.select().from(productionLines);
-      skuList = tenantId
-        ? await db.select().from(skus).where(eq(skus.tenantId, tenantId))
-        : await db.select().from(skus);
-    } catch (err: any) {
-      console.warn("getDashboardMetrics DB unavailable, using fallback:", err.message);
-    }
+    const startTime = Date.now();
+    await db.execute(sql`SELECT 1`);
+    dbLatencyMs = Date.now() - startTime;
+    userList = await db.select().from(users).where(eq(users.tenantId, tenantId));
+    roleList = await db.select().from(roles).where(or(eq(roles.tenantId, tenantId), isNull(roles.tenantId)));
+    plantList = await db.select().from(plants).where(eq(plants.tenantId, tenantId));
+    lineList = await db.select().from(productionLines).where(eq(productionLines.tenantId, tenantId));
+    skuList = await db.select().from(skus).where(eq(skus.tenantId, tenantId));
 
     const activeUsersCount = userList.filter((u) => u.status === "ACTIVE").length;
 
@@ -161,24 +153,16 @@ export class AdminService {
   }
 
   async runHealthAudit(tenantId?: string) {
-    let dbPingMs = 18;
-    let totalUsersCount = inMemoryUsers.length;
-    let totalPlantsCount = 2;
-    let totalSkusCount = 5;
-
-    try {
-      const t0 = performance.now();
-      await db.execute(sql`SELECT 1`);
-      dbPingMs = Math.round((performance.now() - t0) * 10) / 10;
-      const [userCountRes] = await db.select({ count: sql<number>`count(*)` }).from(users);
-      const [plantCountRes] = await db.select({ count: sql<number>`count(*)` }).from(plants);
-      const [skuCountRes] = await db.select({ count: sql<number>`count(*)` }).from(skus);
-      totalUsersCount = Number(userCountRes?.count || inMemoryUsers.length);
-      totalPlantsCount = Number(plantCountRes?.count || 2);
-      totalSkusCount = Number(skuCountRes?.count || 5);
-    } catch (err: any) {
-      console.warn("runHealthAudit DB unavailable, using fallback:", err.message);
-    }
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to run an Admin health audit.");
+    const t0 = performance.now();
+    await db.execute(sql`SELECT 1`);
+    const dbPingMs = Math.round((performance.now() - t0) * 10) / 10;
+    const [userCountRes] = await db.select({ count: sql<number>`count(*)` }).from(users).where(eq(users.tenantId, tenantId));
+    const [plantCountRes] = await db.select({ count: sql<number>`count(*)` }).from(plants).where(eq(plants.tenantId, tenantId));
+    const [skuCountRes] = await db.select({ count: sql<number>`count(*)` }).from(skus).where(eq(skus.tenantId, tenantId));
+    const totalUsersCount = Number(userCountRes?.count || 0);
+    const totalPlantsCount = Number(plantCountRes?.count || 0);
+    const totalSkusCount = Number(skuCountRes?.count || 0);
 
     const memoryUsage = process.memoryUsage();
     const uptimeSec = Math.round(process.uptime());
@@ -221,140 +205,138 @@ export class AdminService {
     };
   }
 
-  async provisionUser(tenantId: string, input: { name: string; email: string; role: string; department?: string; plant?: string; plantId?: string; status?: string; password?: string }) {
+  async provisionUser(
+    tenantId: string,
+    input: {
+      name: string;
+      email: string;
+      role: string;
+      roleId?: string;
+      department?: string;
+      departmentId?: string;
+      plant?: string;
+      plantId?: string;
+      status?: string;
+      password?: string;
+      _actorRole?: string;
+      _actorIsMasterAdmin?: boolean;
+    }
+  ) {
     if (!input.name || !input.email) {
-      throw new ValidationError("Name and email are required for provisioning");
+      throw new ValidationError("Full Name and Email Address are required for provisioning.");
     }
 
     const email = input.email.toLowerCase().trim();
     const [existing] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-
-    const nameParts = input.name.trim().split(" ");
-    const firstName = nameParts[0] || input.name;
-    const lastName = nameParts.slice(1).join(" ") || "User";
-
-    const rawPassword = input.password && input.password.trim().length >= 6 ? input.password.trim() : "Password@123";
-    const passwordHash = await bcrypt.hash(rawPassword, 10);
-    const pinHash = await bcrypt.hash("1234", 10);
-
-    // Get active tenant if not provided
-    let activeTenantId = tenantId;
-    if (!activeTenantId) {
-      const [demoTenant] = await db.select().from(tenants).limit(1);
-      activeTenantId = demoTenant?.id;
+    if (existing) {
+      throw new ConflictError(`A user account with Email Address "${email}" already exists.`);
     }
 
-    // Resolve assigned plant from plantId or plant name
+    const nameParts = input.name.trim().split(/\s+/);
+    const firstName = nameParts[0] || input.name.trim();
+    const lastName = nameParts.slice(1).join(" ") || "User";
+
+    // Never fall back to a hardcoded shared password; generate random one-time setup entropy if password is omitted
+    const explicitPassword = input.password && input.password.trim().length > 0 ? input.password.trim() : "";
+    if (explicitPassword && explicitPassword.length < 6) {
+      throw new ValidationError("Security Password must be at least 6 characters.");
+    }
+    const rawPassword = explicitPassword || crypto.randomBytes(32).toString("hex");
+    const passwordHash = await bcrypt.hash(rawPassword, 10);
+    const pinHash = await bcrypt.hash(crypto.randomInt(1000, 9999).toString(), 10);
+
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to provision a user.");
+    const activeTenantId = tenantId;
+
+    // Resolve assigned plant strictly within activeTenantId using canonical UUID first
     let assignedPlant: any = null;
     if (input.plantId) {
-      const [pById] = await db.select().from(plants).where(sql`${plants.id}::text = ${input.plantId} OR ${plants.code} = ${input.plantId}`).limit(1);
+      const pRef = String(input.plantId).trim();
+      const [pById] = await db
+        .select()
+        .from(plants)
+        .where(and(eq(plants.tenantId, activeTenantId), or(sql`${plants.id}::text = ${pRef}`, sql`UPPER(${plants.code}) = ${pRef.toUpperCase()}`)))
+        .limit(1);
+      if (!pById && isUuidString(pRef)) {
+        throw new ValidationError("Selected Plant does not belong to this organization.");
+      }
       if (pById) assignedPlant = pById;
     }
     if (!assignedPlant && input.plant) {
-      const [pByName] = await db.select().from(plants).where(sql`LOWER(${plants.name}) LIKE ${`%${input.plant.toLowerCase()}%`}`).limit(1);
+      const [pByName] = await db
+        .select()
+        .from(plants)
+        .where(and(eq(plants.tenantId, activeTenantId), sql`LOWER(${plants.name}) LIKE ${`%${input.plant.toLowerCase()}%`}`))
+        .limit(1);
       if (pByName) assignedPlant = pByName;
     }
     if (!assignedPlant) {
-      const [defaultPlant] = await db.select().from(plants).limit(1);
-      assignedPlant = defaultPlant;
+      const [defaultPlant] = await db.select().from(plants).where(eq(plants.tenantId, activeTenantId)).limit(1);
+      assignedPlant = defaultPlant || null;
     }
 
-    // Find or map role
-    const rLower = input.role.toLowerCase().trim();
-    const roleKey = rLower.replace(/[^a-z0-9]/g, "_");
-    const allRoles = await db.select().from(roles);
-    let matchedRole = allRoles.find(
-      (r) =>
-        r.name.toLowerCase() === rLower ||
-        r.code.toLowerCase() === roleKey ||
-        r.name.toLowerCase().includes(rLower) ||
-        rLower.includes(r.name.toLowerCase())
-    );
+    // Resolve Role strictly from tenant + system roles by roleId first, then code / canonical display name
+    const allRoles = await db
+      .select()
+      .from(roles)
+      .where(or(eq(roles.tenantId, activeTenantId), eq(roles.isSystem, true), isNull(roles.tenantId)));
+
+    const rLower = String(input.role || "").toLowerCase().trim();
+    const mappedCode = resolveRoleCodeFromInput(input.role);
+    const roleKey = mappedCode || rLower.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+
+    let matchedRole =
+      (input.roleId && isUuidString(input.roleId) ? allRoles.find((r) => r.id === input.roleId) : undefined) ||
+      allRoles.find((r) => r.code.toLowerCase() === roleKey || r.name.toLowerCase() === rLower) ||
+      allRoles.find((r) => normalizeRoleDisplayName(r.code, r.name).toLowerCase() === rLower);
 
     if (!matchedRole) {
-      if (rLower.includes("qual")) {
-        matchedRole = allRoles.find((r) => r.code === "quality");
-      } else if (rLower.includes("maint")) {
-        matchedRole = allRoles.find((r) => r.code === "maintenance");
-      } else if (rLower.includes("operat")) {
-        matchedRole = allRoles.find((r) => r.code === "operator");
-      } else if (rLower.includes("plant")) {
-        matchedRole = allRoles.find((r) => r.code === "plant_manager");
-      } else if (rLower.includes("admin")) {
-        matchedRole = allRoles.find((r) => r.code === "admin");
-      }
-    }
-    if (!matchedRole && allRoles.length > 0) {
-      matchedRole = allRoles[0];
+      throw new ValidationError(`Role "${input.role}" was not found. Please select or create a valid Role first.`);
     }
 
-    // Fetch system default department from DB if input is not provided
-    let defaultDeptName = "";
+    const actorIsPrivileged = Boolean(
+      input._actorIsMasterAdmin ||
+        ["master_admin", "admin", "system_admin", "super_admin", "company_admin"].includes(String(input._actorRole || "").toLowerCase())
+    );
+    if ((matchedRole.code === "master_admin" || isPrivilegedRole(matchedRole.code)) && !actorIsPrivileged) {
+      throw new ForbiddenError("You are not authorized to assign privileged administrator roles.");
+    }
+    if (matchedRole.code === "master_admin" && !input._actorIsMasterAdmin) {
+      throw new ForbiddenError("Only Master Administrators can provision Master Admin accounts.");
+    }
+
+    // Resolve Department strictly within activeTenantId (canonical departmentId + name)
+    let resolvedDeptId: string | null = null;
+    let resolvedDeptName = "";
     try {
-      const deptRes = await db.execute(sql`SELECT name FROM public.departments ORDER BY created_at ASC LIMIT 1`);
-      const dRows = (deptRes as any)?.rows || (Array.isArray(deptRes) ? deptRes : []);
-      if (dRows.length > 0 && dRows[0]?.name) {
-        defaultDeptName = String(dRows[0].name).trim();
+      const deptRows = await db.select().from(departments).where(eq(departments.tenantId, activeTenantId));
+      let matchedDept: any = null;
+      if (input.departmentId && isUuidString(input.departmentId)) {
+        matchedDept = deptRows.find((d) => d.id === input.departmentId) || null;
       }
-    } catch (_) {}
-
-    const resolvedDept = input.department && String(input.department).trim()
-      ? String(input.department).trim()
-      : (defaultDeptName || null);
-
-    if (existing) {
-      // Seamlessly update existing user credentials, status and assignment
-      const updates: any = {
-        firstName,
-        lastName,
-        department: resolvedDept,
-        status: input.status === "Pending Invite" || input.status === "Pending" ? "PENDING" : "ACTIVE",
-        updatedAt: new Date(),
-      };
-      if (input.password && input.password.trim().length >= 6) {
-        updates.passwordHash = passwordHash;
+      if (!matchedDept && input.department && String(input.department).trim()) {
+        const dClean = String(input.department).trim().toLowerCase();
+        matchedDept = deptRows.find((d) => d.name.toLowerCase() === dClean || d.code.toLowerCase() === dClean) || null;
       }
-      if (activeTenantId && !existing.tenantId) {
-        updates.tenantId = activeTenantId;
+      if (matchedDept) {
+        resolvedDeptId = matchedDept.id;
+        resolvedDeptName = matchedDept.name;
+      } else if (input.department && String(input.department).trim()) {
+        resolvedDeptName = String(input.department).trim();
+      } else if (deptRows.length > 0) {
+        resolvedDeptId = deptRows[0].id;
+        resolvedDeptName = deptRows[0].name;
       }
-
-      const [updatedUser] = await db
-        .update(users)
-        .set(updates)
-        .where(eq(users.id, existing.id))
-        .returning();
-
-      if (matchedRole) {
-        await db.delete(userRoles).where(eq(userRoles.userId, existing.id));
-        await db.insert(userRoles).values({
-          userId: existing.id,
-          roleId: matchedRole.id,
-          plantId: assignedPlant?.id,
-        });
-      }
-
-      const resultUser = {
-        id: updatedUser.id,
-        name: `${updatedUser.firstName} ${updatedUser.lastName}`.trim(),
-        email: updatedUser.email,
-        role: matchedRole?.name || input.role,
-        roleCode: matchedRole?.code || roleKey,
-        department: updatedUser.department || resolvedDept || "",
-        plant: assignedPlant?.name?.split(" - ")[0] || input.plant || "",
-        plantId: assignedPlant?.id || input.plantId || "",
-        status: updatedUser.status === "ACTIVE" ? "Active" : "Suspended",
-        lastLogin: "Just now",
-        createdAt: updatedUser.createdAt,
-      };
-
-      const memIdx = inMemoryUsers.findIndex((u) => u.id === existing.id || u.email.toLowerCase() === email);
-      if (memIdx !== -1) {
-        inMemoryUsers[memIdx] = resultUser;
-      } else {
-        inMemoryUsers.unshift(resultUser);
-      }
-      return resultUser;
+    } catch (_) {
+      resolvedDeptName = input.department ? String(input.department).trim() : "";
     }
+
+    const normalizedDbStatus =
+      input.status === "Pending Invite" || input.status === "Pending"
+        ? "PENDING"
+        : input.status === "Suspended" || input.status === "SUSPENDED"
+          ? "SUSPENDED"
+          : "ACTIVE";
 
     const [createdUser] = await db
       .insert(users)
@@ -365,32 +347,30 @@ export class AdminService {
         firstName,
         lastName,
         digitalSignaturePinHash: pinHash,
-        department: resolvedDept,
-        status: input.status === "Pending Invite" || input.status === "Pending" ? "PENDING" : "ACTIVE",
+        department: resolvedDeptName || null,
+        departmentId: resolvedDeptId,
+        plantLocation: assignedPlant?.name?.split(" - ")[0] || null,
+        plantId: assignedPlant?.id || null,
+        roleId: matchedRole.id,
+        status: normalizedDbStatus,
       })
       .returning();
 
-    if (!matchedRole && activeTenantId) {
+    await db.insert(userRoles).values({
+      userId: createdUser.id,
+      roleId: matchedRole.id,
+      plantId: assignedPlant?.id || null,
+    });
+
+    // If created as Pending Invite without explicit password, ensure invitation record exists for setup flow
+    if (normalizedDbStatus === "PENDING") {
       try {
-        const [createdRole] = await db
-          .insert(roles)
-          .values({
-            tenantId: activeTenantId,
-            code: roleKey,
-            name: input.role.trim(),
-            description: "Custom enterprise operational scope",
-            isSystem: false,
-          })
-          .returning();
-        matchedRole = createdRole;
+        await this.createInvitation(activeTenantId, {
+          email,
+          role: normalizeRoleDisplayName(matchedRole.code, matchedRole.name),
+          department: resolvedDeptName || undefined,
+        });
       } catch (_) {}
-    }
-    if (matchedRole) {
-      await db.insert(userRoles).values({
-        userId: createdUser.id,
-        roleId: matchedRole.id,
-        plantId: assignedPlant?.id,
-      });
     }
 
     // Log to audit trail
@@ -402,81 +382,105 @@ export class AdminService {
         action: "PROVISION_USER",
         entityType: "User",
         entityId: createdUser.id,
-        newValues: { name: `${firstName} ${lastName}`, email, role: matchedRole?.name || input.role },
+        newValues: {
+          name: `${firstName} ${lastName}`,
+          email,
+          roleId: matchedRole.id,
+          role: normalizeRoleDisplayName(matchedRole.code, matchedRole.name),
+          plantId: assignedPlant?.id || null,
+          departmentId: resolvedDeptId,
+        },
         ipAddress: "192.168.1.10",
       });
-    } catch (e) {
-      // non-blocking
-    }
+    } catch (_) {}
 
+    const canonicalRoleName = normalizeRoleDisplayName(matchedRole.code, matchedRole.name);
     const resultUser = {
       id: createdUser.id,
-      name: `${createdUser.firstName} ${createdUser.lastName}`,
+      name: `${createdUser.firstName} ${createdUser.lastName}`.trim(),
       email: createdUser.email,
-      role: matchedRole?.name || input.role,
-      roleCode: matchedRole?.code || roleKey,
-      department: createdUser.department || resolvedDept || "",
+      roleId: matchedRole.id,
+      role: canonicalRoleName,
+      roleCode: matchedRole.code,
+      departmentId: resolvedDeptId || "",
+      department: createdUser.department || resolvedDeptName || "",
+      plantId: assignedPlant?.id || "",
       plant: assignedPlant?.name?.split(" - ")[0] || input.plant || "",
-      plantId: assignedPlant?.id || input.plantId || "",
-      status: createdUser.status === "ACTIVE" ? "Active" : "Suspended",
+      status:
+        createdUser.status === "ACTIVE"
+          ? "Active"
+          : createdUser.status === "PENDING"
+            ? "Pending Invite"
+            : "Suspended",
+      passwordSetupRequired: !explicitPassword,
       lastLogin: "Just now",
       createdAt: createdUser.createdAt,
     };
 
-    if (!tenantId) {
-      inMemoryUsers.unshift(resultUser);
-    }
     return resultUser;
   }
 
   async getAllUsers(tenantId?: string) {
     try {
-      let defaultDeptName = "";
-      try {
-        const deptRes = await db.execute(sql`SELECT name FROM public.departments ORDER BY created_at ASC LIMIT 1`);
-        const dRows = (deptRes as any)?.rows || (Array.isArray(deptRes) ? deptRes : []);
-        if (dRows.length > 0 && dRows[0]?.name) {
-          defaultDeptName = String(dRows[0].name).trim();
-        }
-      } catch (_) {}
-
-      const isTenantUuid = typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId);
-      const userList = isTenantUuid
-        ? await db.select().from(users).where(eq(users.tenantId, tenantId!)).orderBy(desc(users.createdAt))
+      const validTenantId = isUuidString(tenantId) ? tenantId : undefined;
+      const userList = validTenantId
+        ? await db.select().from(users).where(eq(users.tenantId, validTenantId)).orderBy(desc(users.createdAt))
         : await db.select().from(users).orderBy(desc(users.createdAt));
-      const roleList = await db.select().from(roles);
+
+      const roleList = validTenantId
+        ? await db.select().from(roles).where(or(eq(roles.tenantId, validTenantId), eq(roles.isSystem, true), isNull(roles.tenantId)))
+        : await db.select().from(roles);
       const userRoleList = await db.select().from(userRoles);
-      const plantList = await db.select().from(plants);
+      const plantList = validTenantId
+        ? await db.select().from(plants).where(eq(plants.tenantId, validTenantId))
+        : await db.select().from(plants);
+      const deptList = validTenantId
+        ? await db.select().from(departments).where(eq(departments.tenantId, validTenantId))
+        : await db.select().from(departments);
+
+      const defaultDeptName = deptList[0]?.name || "";
 
       const mapped = userList
         .filter((u) => u.status !== "DELETED")
         .map((u, index) => {
           const uRole = userRoleList.find((ur) => ur.userId === u.id);
-          const roleObj = uRole ? roleList.find((r) => r.id === uRole.roleId) : null;
+          const resolvedRoleId = u.roleId || uRole?.roleId || null;
+          const roleObj = resolvedRoleId ? roleList.find((r) => r.id === resolvedRoleId) : null;
           const roleCode = roleObj?.code || (u.isMasterAdmin ? "master_admin" : "admin");
-          const plantObj = uRole?.plantId ? plantList.find((p) => p.id === uRole.plantId) : plantList.find((p) => p.tenantId === u.tenantId);
+          const canonicalRole = u.isMasterAdmin
+            ? "Master Admin"
+            : normalizeRoleDisplayName(roleCode, roleObj?.name || "System Administrator");
+
+          const resolvedPlantId = u.plantId || uRole?.plantId || null;
+          const plantObj = resolvedPlantId
+            ? plantList.find((p) => p.id === resolvedPlantId)
+            : plantList.find((p) => p.tenantId === u.tenantId);
+
+          const deptObj = u.departmentId
+            ? deptList.find((d) => d.id === u.departmentId)
+            : u.department
+              ? deptList.find((d) => d.name.toLowerCase() === u.department!.toLowerCase())
+              : null;
 
           return {
             id: u.id,
             name: `${u.firstName} ${u.lastName}`.trim(),
             email: u.email,
-            role: roleObj?.name || (u.isMasterAdmin ? "Master Admin" : "Company Administrator"),
+            roleId: roleObj?.id || resolvedRoleId || "",
+            role: canonicalRole,
             roleCode,
-            department: u.department || defaultDeptName || "",
-            plant: plantObj?.name?.split(" - ")[0] || "",
-            plantId: plantObj?.id || uRole?.plantId || "",
-            status: u.status === "ACTIVE" ? "Active" : "Suspended",
+            departmentId: deptObj?.id || u.departmentId || "",
+            department: deptObj?.name || u.department || defaultDeptName || "",
+            plantId: plantObj?.id || resolvedPlantId || "",
+            plant: plantObj?.name?.split(" - ")[0] || u.plantLocation || "",
+            status: u.status === "ACTIVE" ? "Active" : u.status === "PENDING" ? "Pending Invite" : "Suspended",
             lastLogin: index === 0 ? "Just now" : `${(index + 1) * 2} hours ago`,
             lastLoginAt: u.lastLoginAt,
             createdAt: u.createdAt,
           };
         });
 
-      if (isTenantUuid) {
-        return mapped;
-      }
-
-      if (mapped.length > 0) {
+      if (validTenantId || mapped.length > 0) {
         return mapped;
       }
     } catch (err: any) {
@@ -487,107 +491,74 @@ export class AdminService {
   }
 
   async updateUserStatus(tenantId: string | undefined, userId: string, newStatus: string) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to update a user.");
     const normalizedStatus = newStatus.toUpperCase() === "ACTIVE" ? "ACTIVE" : "SUSPENDED";
     const uiStatus = normalizedStatus === "ACTIVE" ? "Active" : "Suspended";
-
-    // Update in-memory user if exists
-    const memUser = inMemoryUsers.find((u) => u.id === userId || u.email.toLowerCase() === userId.toLowerCase());
-    if (memUser) {
-      memUser.status = uiStatus;
-    }
-
-    try {
-      // Find user by ID or email
-      let [targetUser] = await db
-        .select()
-        .from(users)
-        .where(sql`${users.id}::text = ${userId} OR ${users.email} = ${userId}`)
-        .limit(1);
-
-      if (!targetUser) {
-        const all = await db.select().from(users);
-        targetUser = all.find((u) => u.id === userId || u.email.toLowerCase() === userId.toLowerCase())!;
-      }
-
-      if (targetUser) {
-        const [updated] = await db
-          .update(users)
-          .set({
-            status: normalizedStatus,
-            updatedAt: new Date(),
-          })
-          .where(eq(users.id, targetUser.id))
-          .returning();
-
-        try {
-          const isTenantUuid = typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId);
-          let activeTenantId = isTenantUuid ? tenantId : targetUser.tenantId;
-          if (!activeTenantId) {
-            const [demoTenant] = await db.select().from(tenants).limit(1);
-            activeTenantId = demoTenant?.id;
-          }
-          if (activeTenantId) {
-            await db.insert(auditLogs).values({
-              tenantId: activeTenantId,
-              userId: targetUser.id,
-              action: normalizedStatus === "ACTIVE" ? "ACTIVATE_USER" : "SUSPEND_USER",
-              entityType: "User",
-              entityId: targetUser.id,
-              oldValues: { status: targetUser.status },
-              newValues: { status: normalizedStatus },
-              ipAddress: "192.168.1.10",
-            });
-          }
-        } catch (_) {}
-
-        return {
-          id: updated.id,
-          name: `${updated.firstName} ${updated.lastName}`,
-          email: updated.email,
-          status: uiStatus,
-          updatedAt: updated.updatedAt,
-        };
-      }
-    } catch (err: any) {
-      console.warn("updateUserStatus DB update fallback:", err.message);
-    }
-
-    if (memUser) {
-      return {
-        id: memUser.id,
-        name: memUser.name,
-        email: memUser.email,
-        status: uiStatus,
-        updatedAt: new Date().toISOString(),
-      };
-    }
-
-    throw new NotFoundError(`User with ID ${userId} not found.`);
-  }
-
-  async editUser(tenantId: string | undefined, userId: string, input: { name?: string; email?: string; role?: string; department?: string; plant?: string; plantId?: string; status?: string; password?: string }) {
-    // Find target user by ID or email
-    let [targetUser] = await db
+    const [targetUser] = await db
       .select()
       .from(users)
-      .where(sql`${users.id}::text = ${userId} OR ${users.email} = ${userId}`)
+      .where(and(eq(users.tenantId, tenantId), or(sql`${users.id}::text = ${userId}`, eq(users.email, userId))))
       .limit(1);
+    if (!targetUser) throw new NotFoundError(`User with ID ${userId} not found in the authenticated organization.`);
 
-    if (!targetUser) {
-      const all = await db.select().from(users);
-      targetUser = all.find((u) => u.id === userId || u.email.toLowerCase() === userId.toLowerCase())!;
+    const [updated] = await db
+      .update(users)
+      .set({ status: normalizedStatus, updatedAt: new Date() })
+      .where(and(eq(users.id, targetUser.id), eq(users.tenantId, tenantId)))
+      .returning();
+    if (!updated) throw new NotFoundError(`User with ID ${userId} not found in the authenticated organization.`);
+
+    await db.insert(auditLogs).values({
+      tenantId,
+      userId: targetUser.id,
+      action: normalizedStatus === "ACTIVE" ? "ACTIVATE_USER" : "SUSPEND_USER",
+      entityType: "User",
+      entityId: targetUser.id,
+      oldValues: { status: targetUser.status },
+      newValues: { status: normalizedStatus },
+    });
+    return {
+      id: updated.id,
+      name: `${updated.firstName} ${updated.lastName}`,
+      email: updated.email,
+      status: uiStatus,
+      updatedAt: updated.updatedAt,
+    };
+  }
+
+  async editUser(
+    tenantId: string | undefined,
+    userId: string,
+    input: {
+      name?: string;
+      email?: string;
+      role?: string;
+      roleId?: string;
+      department?: string;
+      departmentId?: string;
+      plant?: string;
+      plantId?: string;
+      status?: string;
+      password?: string;
     }
+  ) {
+    const validTenantId = isUuidString(tenantId) ? tenantId : undefined;
+    const whereClause = validTenantId
+      ? and(eq(users.tenantId, validTenantId), or(sql`${users.id}::text = ${userId}`, eq(users.email, userId)))
+      : or(sql`${users.id}::text = ${userId}`, eq(users.email, userId));
 
+    let [targetUser] = await db.select().from(users).where(whereClause).limit(1);
     if (!targetUser) {
       throw new NotFoundError(`User with ID ${userId} not found.`);
     }
 
+    const effectiveTenantId = validTenantId || targetUser.tenantId;
     const updates: any = {
       updatedAt: new Date(),
     };
 
     if (input.name && input.name.trim()) {
-      const nameParts = input.name.trim().split(" ");
+      const nameParts = input.name.trim().split(/\s+/);
       updates.firstName = nameParts[0] || input.name.trim();
       updates.lastName = nameParts.slice(1).join(" ") || "User";
     }
@@ -597,118 +568,135 @@ export class AdminService {
       if (newEmail !== targetUser.email) {
         const [existingEmail] = await db.select().from(users).where(eq(users.email, newEmail)).limit(1);
         if (existingEmail && existingEmail.id !== targetUser.id) {
-          throw new ConflictError(`Email ${newEmail} is already in use by another user.`);
+          throw new ConflictError(`Email Address ${newEmail} is already in use by another user.`);
         }
         updates.email = newEmail;
       }
     }
 
     if (input.status) {
-      updates.status = input.status.toUpperCase() === "ACTIVE" ? "ACTIVE" : "SUSPENDED";
+      const stUpper = input.status.toUpperCase();
+      updates.status = stUpper === "ACTIVE" ? "ACTIVE" : stUpper.includes("PENDING") ? "PENDING" : "SUSPENDED";
     }
 
     if (input.password && input.password.trim().length >= 6) {
       updates.passwordHash = await bcrypt.hash(input.password.trim(), 10);
     }
 
-    if (input.department !== undefined) {
-      updates.department = input.department ? String(input.department).trim() : null;
+    // Resolve Plant strictly within effectiveTenantId
+    let assignedPlant: any = null;
+    if (input.plantId) {
+      const pRef = String(input.plantId).trim();
+      const [pById] = await db
+        .select()
+        .from(plants)
+        .where(and(eq(plants.tenantId, effectiveTenantId), or(sql`${plants.id}::text = ${pRef}`, sql`UPPER(${plants.code}) = ${pRef.toUpperCase()}`)))
+        .limit(1);
+      if (pById) assignedPlant = pById;
+    }
+    if (!assignedPlant && input.plant) {
+      const [pByName] = await db
+        .select()
+        .from(plants)
+        .where(and(eq(plants.tenantId, effectiveTenantId), sql`LOWER(${plants.name}) LIKE ${`%${input.plant.toLowerCase()}%`}`))
+        .limit(1);
+      if (pByName) assignedPlant = pByName;
+    }
+    if (!assignedPlant && targetUser.plantId) {
+      const [existingP] = await db.select().from(plants)
+        .where(and(eq(plants.id, targetUser.plantId), eq(plants.tenantId, effectiveTenantId)))
+        .limit(1);
+      assignedPlant = existingP || null;
+    }
+    if (assignedPlant) {
+      updates.plantId = assignedPlant.id;
+      updates.plantLocation = assignedPlant.name.split(" - ")[0];
+    }
+
+    // Resolve Department strictly within effectiveTenantId
+    if (input.departmentId !== undefined || input.department !== undefined) {
+      const deptRows = await db.select().from(departments).where(eq(departments.tenantId, effectiveTenantId));
+      const matchedDept =
+        (input.departmentId && isUuidString(input.departmentId) ? deptRows.find((d) => d.id === input.departmentId) : null) ||
+        (input.department ? deptRows.find((d) => d.name.toLowerCase() === input.department!.trim().toLowerCase()) : null);
+      if (matchedDept) {
+        updates.departmentId = matchedDept.id;
+        updates.department = matchedDept.name;
+      } else {
+        updates.departmentId = null;
+        updates.department = input.department ? String(input.department).trim() : null;
+      }
+    }
+
+    // Resolve Role cleanly
+    let matchedRole: any = null;
+    if (input.role || input.roleId) {
+      const allRoles = await db
+        .select()
+        .from(roles)
+        .where(or(eq(roles.tenantId, effectiveTenantId), eq(roles.isSystem, true), isNull(roles.tenantId)));
+      const rLower = String(input.role || "").toLowerCase().trim();
+      const mappedCode = resolveRoleCodeFromInput(input.role);
+      const roleKey = mappedCode || rLower.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+
+      matchedRole =
+        (input.roleId && isUuidString(input.roleId) ? allRoles.find((r) => r.id === input.roleId) : undefined) ||
+        allRoles.find((r) => r.code.toLowerCase() === roleKey || r.name.toLowerCase() === rLower) ||
+        allRoles.find((r) => normalizeRoleDisplayName(r.code, r.name).toLowerCase() === rLower);
+
+      if (matchedRole) {
+        updates.roleId = matchedRole.id;
+      }
     }
 
     const [updatedUser] = await db
       .update(users)
       .set(updates)
-      .where(eq(users.id, targetUser.id))
+      .where(and(eq(users.id, targetUser.id), eq(users.tenantId, effectiveTenantId)))
       .returning();
-
-    // Resolve assigned plant
-    let assignedPlant: any = null;
-    if (input.plantId) {
-      const [pById] = await db.select().from(plants).where(sql`${plants.id}::text = ${input.plantId} OR ${plants.code} = ${input.plantId}`).limit(1);
-      if (pById) assignedPlant = pById;
-    }
-    if (!assignedPlant && input.plant) {
-      const [pByName] = await db.select().from(plants).where(sql`LOWER(${plants.name}) LIKE ${`%${input.plant.toLowerCase()}%`}`).limit(1);
-      if (pByName) assignedPlant = pByName;
-    }
-    if (!assignedPlant) {
-      const [defaultPlant] = await db.select().from(plants).limit(1);
-      assignedPlant = defaultPlant;
-    }
-
-    // Role mapping
-    let matchedRole: any = null;
-    if (input.role) {
-      const rLower = input.role.toLowerCase().trim();
-      const roleKey = rLower.replace(/[^a-z0-9]/g, "_");
-      const allRoles = await db.select().from(roles);
-      matchedRole = allRoles.find(
-        (r) =>
-          r.name.toLowerCase() === rLower ||
-          r.code.toLowerCase() === roleKey ||
-          r.name.toLowerCase().includes(rLower) ||
-          rLower.includes(r.name.toLowerCase())
-      );
-
-      if (!matchedRole) {
-        if (rLower.includes("qual")) matchedRole = allRoles.find((r) => r.code === "quality");
-        else if (rLower.includes("maint")) matchedRole = allRoles.find((r) => r.code === "maintenance");
-        else if (rLower.includes("operat")) matchedRole = allRoles.find((r) => r.code === "operator");
-        else if (rLower.includes("plant")) matchedRole = allRoles.find((r) => r.code === "plant_manager");
-        else if (rLower.includes("admin")) matchedRole = allRoles.find((r) => r.code === "admin");
-      }
-    }
+    if (!updatedUser) throw new NotFoundError(`User with ID ${userId} not found in the authenticated organization.`);
 
     if (matchedRole) {
       await db.delete(userRoles).where(eq(userRoles.userId, targetUser.id));
       await db.insert(userRoles).values({
         userId: targetUser.id,
         roleId: matchedRole.id,
-        plantId: assignedPlant?.id,
+        plantId: assignedPlant?.id || null,
       });
+    } else if (assignedPlant && updatedUser.roleId) {
+      await db
+        .update(userRoles)
+        .set({ plantId: assignedPlant.id })
+        .where(eq(userRoles.userId, targetUser.id));
     }
 
-    const resultUser = {
+    return {
       id: updatedUser.id,
       name: `${updatedUser.firstName} ${updatedUser.lastName}`.trim(),
       email: updatedUser.email,
-      role: matchedRole?.name || input.role || "Line Operator",
+      roleId: matchedRole?.id || updatedUser.roleId || "",
+      role: matchedRole ? normalizeRoleDisplayName(matchedRole.code, matchedRole.name) : (input.role || "Line Operator"),
       roleCode: matchedRole?.code || "operator",
-      department: input.department !== undefined ? (input.department || "") : (updatedUser.department || ""),
-      plant: assignedPlant?.name?.split(" - ")[0] || input.plant || "",
-      plantId: assignedPlant?.id || input.plantId || "",
-      status: updatedUser.status === "ACTIVE" ? "Active" : "Suspended",
+      departmentId: updatedUser.departmentId || "",
+      department: updatedUser.department || "",
+      plantId: assignedPlant?.id || updatedUser.plantId || "",
+      plant: assignedPlant?.name?.split(" - ")[0] || updatedUser.plantLocation || "",
+      status: updatedUser.status === "ACTIVE" ? "Active" : updatedUser.status === "PENDING" ? "Pending Invite" : "Suspended",
       lastLogin: "Just now",
       createdAt: updatedUser.createdAt,
     };
-
-    const memIdx = inMemoryUsers.findIndex((u) => u.id === targetUser.id || u.email.toLowerCase() === targetUser.email.toLowerCase());
-    if (memIdx !== -1) {
-      inMemoryUsers[memIdx] = resultUser;
-    }
-
-    return resultUser;
   }
 
   async deleteUser(tenantId: string | undefined, userId: string) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to delete a user.");
     let [targetUser] = await db
       .select()
       .from(users)
-      .where(sql`${users.id}::text = ${userId} OR ${users.email} = ${userId}`)
+      .where(and(eq(users.tenantId, tenantId), or(sql`${users.id}::text = ${userId}`, eq(users.email, userId))))
       .limit(1);
 
     if (!targetUser) {
-      const all = await db.select().from(users);
-      targetUser = all.find((u) => u.id === userId || u.email.toLowerCase() === userId.toLowerCase())!;
-    }
-
-    if (!targetUser) {
-      inMemoryUsers = inMemoryUsers.filter((u) => u.id !== userId && u.email.toLowerCase() !== userId.toLowerCase());
-      return {
-        success: true,
-        message: `User removed.`,
-        deletedId: userId,
-      };
+      throw new NotFoundError(`User with ID ${userId} not found in the authenticated organization.`);
     }
 
     try {
@@ -740,11 +728,11 @@ export class AdminService {
       await db.execute(sql`UPDATE work_orders SET reported_by = NULL WHERE reported_by = ${targetUser.id}`).catch(() => {});
 
       // 3. HARD DELETE from PostgreSQL users table
-      await db.delete(users).where(eq(users.id, targetUser.id));
+      await db.delete(users).where(and(eq(users.id, targetUser.id), eq(users.tenantId, tenantId)));
     } catch (err: any) {
       console.error("Hard delete user error:", err.message);
       // If error occurs, try direct SQL delete
-      await db.execute(sql`DELETE FROM users WHERE id = ${targetUser.id}`);
+      await db.execute(sql`DELETE FROM users WHERE id = ${targetUser.id} AND tenant_id = ${tenantId}::uuid`);
     }
 
     // Remove from in-memory if present
@@ -758,6 +746,7 @@ export class AdminService {
   }
 
   async bulkUpdateUserStatus(tenantId: string | undefined, action: string) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to change user statuses.");
     const isActivate = action.toUpperCase().includes("ACTIVATE");
     const targetStatus = isActivate ? "ACTIVE" : "SUSPENDED";
 
@@ -768,29 +757,15 @@ export class AdminService {
         status: targetStatus,
         updatedAt: new Date(),
       })
-      .where(eq(users.isMasterAdmin, false));
+      .where(and(eq(users.tenantId, tenantId), eq(users.isMasterAdmin, false)));
 
-    // Audit log
-    try {
-      const isTenantUuid = typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId);
-      let activeTenantId = isTenantUuid ? tenantId : null;
-      if (!activeTenantId) {
-        const [demoTenant] = await db.select().from(tenants).limit(1);
-        activeTenantId = demoTenant?.id;
-      }
-      if (activeTenantId) {
-        await db.insert(auditLogs).values({
-          tenantId: activeTenantId,
-          action: isActivate ? "BULK_ACTIVATE_USERS" : "EMERGENCY_LOCK_ALL_USERS",
-          entityType: "User",
-          entityId: "ALL_ACCOUNTS",
-          newValues: { targetStatus },
-          ipAddress: "192.168.1.10",
-        });
-      }
-    } catch (e) {
-      // non-blocking
-    }
+    await db.insert(auditLogs).values({
+      tenantId,
+      action: isActivate ? "BULK_ACTIVATE_USERS" : "EMERGENCY_LOCK_ALL_USERS",
+      entityType: "User",
+      entityId: "ALL_ACCOUNTS",
+      newValues: { targetStatus },
+    });
 
     return {
       success: true,
@@ -803,75 +778,38 @@ export class AdminService {
   }
 
   async getInvitations(tenantId?: string) {
-    try {
-      const isTenantUuid = typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId);
-      const rows = isTenantUuid
-        ? await db
-            .select()
-            .from(userInvitations)
-            .where(eq(userInvitations.tenantId, tenantId!))
-            .orderBy(sql`${userInvitations.createdAt} DESC`)
-        : await db
-            .select()
-            .from(userInvitations)
-            .orderBy(sql`${userInvitations.createdAt} DESC`);
-
-      if (rows) {
-        return rows.map((r) => ({
-          id: r.id,
-          email: r.email,
-          role: r.role,
-          department: r.department,
-          invitedBy: r.invitedBy,
-          sentDate: r.sentDate,
-          status: r.status,
-        }));
-      }
-    } catch (err: any) {
-      console.warn("getInvitations DB error:", err.message);
-      if (tenantId && typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
-        return inMemoryInvitations.filter((i) => i.tenantId === tenantId);
-      }
-      return inMemoryInvitations;
-    }
-    return [];
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to list invitations.");
+    const rows = await db
+      .select()
+      .from(userInvitations)
+      .where(eq(userInvitations.tenantId, tenantId))
+      .orderBy(sql`${userInvitations.createdAt} DESC`);
+    return rows.map((r) => ({
+      id: r.id,
+      email: r.email,
+      role: r.role,
+      department: r.department,
+      invitedBy: r.invitedBy,
+      sentDate: r.sentDate,
+      status: r.status,
+    }));
   }
 
   async createInvitation(tenantId: string | undefined, input: { email: string; role: string; department?: string; invitedBy?: string }) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to create an invitation.");
     if (!input.email) {
       throw new ValidationError("Recipient email is required.");
     }
 
     const email = input.email.toLowerCase().trim();
 
-    // Check for existing pending invite in DB
-    try {
-      const existingRows = await db
-        .select()
-        .from(userInvitations)
-        .where(sql`LOWER(${userInvitations.email}) = ${email} AND ${userInvitations.status} = 'Pending'`)
-        .limit(1);
-      if (existingRows.length > 0) {
-        throw new ConflictError(`Active invitation already exists for ${email}.`);
-      }
-    } catch (e: any) {
-      if (e instanceof ConflictError) throw e;
-    }
-
-    const existingInvite = inMemoryInvitations.find((i) => i.email.toLowerCase() === email && i.status === "Pending" && (!tenantId || i.tenantId === tenantId));
+    const [existingInvite] = await db
+      .select({ id: userInvitations.id })
+      .from(userInvitations)
+      .where(and(eq(userInvitations.tenantId, tenantId), sql`LOWER(${userInvitations.email}) = ${email} AND ${userInvitations.status} = 'Pending'`))
+      .limit(1);
     if (existingInvite) {
       throw new ConflictError(`Active invitation already exists for ${email}.`);
-    }
-
-    // Resolve a valid tenant UUID so PostgreSQL foreign key constraint is satisfied
-    let activeTenantId: string | null = null;
-    if (typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
-      activeTenantId = tenantId;
-    } else {
-      try {
-        const [demoTenant] = await db.select().from(tenants).limit(1);
-        if (demoTenant?.id) activeTenantId = demoTenant.id;
-      } catch (_) {}
     }
 
     const newId = `INV-${Math.floor(100 + Math.random() * 900)}`;
@@ -879,204 +817,112 @@ export class AdminService {
 
     const memInvite: InvitationRecord = {
       id: newId,
-      tenantId: activeTenantId || undefined,
+      tenantId,
       email,
       role: input.role || "Quality Analyst",
       department: input.department || "Quality",
-      invitedBy: input.invitedBy || "Ronald Robinson",
+      invitedBy: input.invitedBy || "Sarah Jenkins",
       sentDate,
       status: "Pending",
     };
-    inMemoryInvitations.unshift(memInvite);
-
-    try {
-      const [inserted] = await db
+    const [inserted] = await db
         .insert(userInvitations)
         .values({
           id: newId,
-          tenantId: activeTenantId,
+          tenantId,
           email,
           role: input.role || "Quality Analyst",
           department: input.department || "Quality",
-          invitedBy: input.invitedBy || "Ronald Robinson",
+          invitedBy: input.invitedBy || "Sarah Jenkins",
           sentDate,
           status: "Pending",
         })
         .returning();
+    inMemoryInvitations.unshift(memInvite);
 
-      // Audit log (non-blocking)
-      try {
-        if (activeTenantId) {
-          await db.insert(auditLogs).values({
-            tenantId: activeTenantId,
-            action: "DISPATCH_USER_INVITATION",
-            entityType: "Invitation",
-            entityId: inserted.id,
-            newValues: { email: inserted.email, role: inserted.role },
-            ipAddress: "192.168.1.10",
-          });
-        }
-      } catch (e) {}
+    await db.insert(auditLogs).values({
+      tenantId,
+      action: "DISPATCH_USER_INVITATION",
+      entityType: "Invitation",
+      entityId: inserted.id,
+      newValues: { email: inserted.email, role: inserted.role },
+    });
 
-      return {
-        id: inserted.id,
-        email: inserted.email,
-        role: inserted.role,
-        department: inserted.department,
-        invitedBy: inserted.invitedBy,
-        sentDate: inserted.sentDate,
-        status: inserted.status,
-      };
-    } catch (e: any) {
-      console.error("createInvitation DB insert error:", e?.message || e);
-      return memInvite;
-    }
+    return {
+      id: inserted.id,
+      email: inserted.email,
+      role: inserted.role,
+      department: inserted.department,
+      invitedBy: inserted.invitedBy,
+      sentDate: inserted.sentDate,
+      status: inserted.status,
+    };
   }
 
   async resendInvitation(tenantId: string | undefined, invitationId: string) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to resend an invitation.");
     const todayDate = new Date().toISOString().substring(0, 10);
     const cleanId = (invitationId || "").trim();
     const cleanIdNoSpace = cleanId.replace(/\s+/g, "");
-
-    // Update in-memory
-    const memIndex = inMemoryInvitations.findIndex(
-      (i) =>
-        i.id === cleanId ||
-        i.id.replace(/\s+/g, "") === cleanIdNoSpace ||
-        i.email.toLowerCase() === cleanId.toLowerCase()
-    );
-    if (memIndex !== -1) {
-      inMemoryInvitations[memIndex].sentDate = todayDate;
-      inMemoryInvitations[memIndex].status = "Pending";
-    }
-
-    try {
-      const [existing] = await db
-        .select()
-        .from(userInvitations)
-        .where(
-          sql`${userInvitations.id} = ${cleanId} OR REPLACE(${userInvitations.id}, ' ', '') = ${cleanIdNoSpace} OR LOWER(${userInvitations.email}) = ${cleanId.toLowerCase()}`
+    const [existing] = await db
+      .select()
+      .from(userInvitations)
+      .where(and(
+        eq(userInvitations.tenantId, tenantId),
+        or(
+          eq(userInvitations.id, cleanId),
+          sql`REPLACE(${userInvitations.id}, ' ', '') = ${cleanIdNoSpace}`,
+          sql`LOWER(${userInvitations.email}) = ${cleanId.toLowerCase()}`
         )
-        .limit(1);
+      ))
+      .limit(1);
+    if (!existing) throw new NotFoundError(`Invitation ${cleanId} not found in the authenticated organization.`);
 
-      let invite: any;
+    const [invite] = await db
+      .update(userInvitations)
+      .set({ sentDate: todayDate, status: "Pending", updatedAt: new Date() })
+      .where(and(eq(userInvitations.id, existing.id), eq(userInvitations.tenantId, tenantId)))
+      .returning();
+    if (!invite) throw new NotFoundError(`Invitation ${cleanId} not found in the authenticated organization.`);
 
-      if (existing) {
-        const [updated] = await db
-          .update(userInvitations)
-          .set({ sentDate: todayDate, status: "Pending", updatedAt: new Date() })
-          .where(eq(userInvitations.id, existing.id))
-          .returning();
-        invite = updated;
-      } else {
-        let activeTenantId: string | null = null;
-        if (typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
-          activeTenantId = tenantId;
-        } else {
-          try {
-            const [demoTenant] = await db.select().from(tenants).limit(1);
-            if (demoTenant?.id) activeTenantId = demoTenant.id;
-          } catch (_) {}
-        }
-        const newId = cleanId.startsWith("INV-") ? cleanId : `INV-${Math.floor(100 + Math.random() * 900)}`;
-        const [inserted] = await db
-          .insert(userInvitations)
-          .values({
-            id: newId,
-            tenantId: activeTenantId,
-            email: cleanId.includes("@") ? cleanId : `${cleanId.toLowerCase()}@example.com`,
-            role: "Quality Analyst",
-            department: "Quality",
-            invitedBy: "Ronald Robinson",
-            sentDate: todayDate,
-            status: "Pending",
-          })
-          .returning();
-        invite = inserted;
-      }
-
-      // Audit log
-      try {
-        const activeTenantId = existing?.tenantId || (typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId) ? tenantId : null);
-        if (activeTenantId) {
-          await db.insert(auditLogs).values({
-            tenantId: activeTenantId,
-            action: "RESEND_USER_INVITATION",
-            entityType: "Invitation",
-            entityId: invite.id,
-            newValues: { email: invite.email, resendDate: todayDate },
-            ipAddress: "192.168.1.10",
-          });
-        }
-      } catch (e) {}
-
-      return {
-        success: true,
-        message: `Magic onboarding link re-dispatched to ${invite.email}`,
-        invitation: invite,
-      };
-    } catch (err: any) {
-      console.warn("resendInvitation DB error:", err.message);
-      return {
-        success: true,
-        message: `Magic onboarding link re-dispatched to ${cleanId}`,
-      };
-    }
+    await db.insert(auditLogs).values({
+      tenantId,
+      action: "RESEND_USER_INVITATION",
+      entityType: "Invitation",
+      entityId: invite.id,
+      newValues: { email: invite.email, resendDate: todayDate },
+    });
+    return { success: true, message: `Magic onboarding link re-dispatched to ${invite.email}`, invitation: invite };
   }
 
   async deleteInvitation(tenantId: string | undefined, invitationId: string) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to delete an invitation.");
     const cleanId = (invitationId || "").trim();
     const cleanIdNoSpace = cleanId.replace(/\s+/g, "");
-
-    // 1. Always purge from in-memory store
-    inMemoryInvitations = inMemoryInvitations.filter(
-      (i) =>
-        i.id !== cleanId &&
-        i.id.replace(/\s+/g, "") !== cleanIdNoSpace &&
-        i.email.toLowerCase() !== cleanId.toLowerCase()
-    );
-
-    // 2. Delete directly from database
-    try {
-      const [target] = await db
-        .select()
-        .from(userInvitations)
-        .where(
-          sql`${userInvitations.id} = ${cleanId} OR REPLACE(${userInvitations.id}, ' ', '') = ${cleanIdNoSpace} OR LOWER(${userInvitations.email}) = ${cleanId.toLowerCase()}`
+    const [target] = await db
+      .select()
+      .from(userInvitations)
+      .where(and(
+        eq(userInvitations.tenantId, tenantId),
+        or(
+          eq(userInvitations.id, cleanId),
+          sql`REPLACE(${userInvitations.id}, ' ', '') = ${cleanIdNoSpace}`,
+          sql`LOWER(${userInvitations.email}) = ${cleanId.toLowerCase()}`
         )
-        .limit(1);
+      ))
+      .limit(1);
+    if (!target) throw new NotFoundError(`Invitation ${cleanId} not found in the authenticated organization.`);
 
-      if (target) {
-        await db.delete(userInvitations).where(eq(userInvitations.id, target.id));
-
-        // Audit log (non-blocking)
-        try {
-          const activeTenantId = target.tenantId || (typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId) ? tenantId : null);
-          if (activeTenantId) {
-            await db.insert(auditLogs).values({
-              tenantId: activeTenantId,
-              action: "REVOKE_USER_INVITATION",
-              entityType: "Invitation",
-              entityId: target.id,
-              oldValues: { email: target.email, role: target.role, status: target.status },
-              ipAddress: "192.168.1.10",
-            });
-          }
-        } catch (e) {}
-
-        return {
-          success: true,
-          message: `Invitation for ${target.email} successfully deleted from database.`,
-        };
-      }
-    } catch (err: any) {
-      console.warn("deleteInvitation DB error:", err.message);
-    }
-
-    return {
-      success: true,
-      message: `Invitation ${cleanId} removed.`,
-    };
+    await db.delete(userInvitations).where(and(eq(userInvitations.id, target.id), eq(userInvitations.tenantId, tenantId)));
+    await db.insert(auditLogs).values({
+      tenantId,
+      action: "REVOKE_USER_INVITATION",
+      entityType: "Invitation",
+      entityId: target.id,
+      oldValues: { email: target.email, role: target.role, status: target.status },
+    });
+    inMemoryInvitations = inMemoryInvitations.filter((i) => i.id !== target.id);
+    return { success: true, message: `Invitation for ${target.email} successfully deleted from database.` };
   }
 
   async updateInvitation(
@@ -1084,85 +930,51 @@ export class AdminService {
     invitationId: string,
     data: { email?: string; role?: string; department?: string; status?: string }
   ) {
+    if (!isUuidString(tenantId)) throw new ValidationError("Authenticated organization is required to update an invitation.");
     const cleanId = (invitationId || "").trim();
     const cleanIdNoSpace = cleanId.replace(/\s+/g, "");
-
-    // 1. Update in-memory store
-    const memIndex = inMemoryInvitations.findIndex(
-      (i) =>
-        i.id === cleanId ||
-        i.id.replace(/\s+/g, "") === cleanIdNoSpace ||
-        i.email.toLowerCase() === cleanId.toLowerCase()
-    );
-    if (memIndex !== -1) {
-      inMemoryInvitations[memIndex] = {
-        ...inMemoryInvitations[memIndex],
-        ...(data.email && { email: data.email.toLowerCase().trim() }),
-        ...(data.role && { role: data.role }),
-        ...(data.department && { department: data.department }),
-        ...(data.status && { status: data.status as any }),
-      };
-    }
-
-    // 2. Update directly in database
-    try {
-      const [target] = await db
-        .select()
-        .from(userInvitations)
-        .where(
-          sql`${userInvitations.id} = ${cleanId} OR REPLACE(${userInvitations.id}, ' ', '') = ${cleanIdNoSpace} OR LOWER(${userInvitations.email}) = ${cleanId.toLowerCase()}`
+    const [target] = await db
+      .select()
+      .from(userInvitations)
+      .where(and(
+        eq(userInvitations.tenantId, tenantId),
+        or(
+          eq(userInvitations.id, cleanId),
+          sql`REPLACE(${userInvitations.id}, ' ', '') = ${cleanIdNoSpace}`,
+          sql`LOWER(${userInvitations.email}) = ${cleanId.toLowerCase()}`
         )
-        .limit(1);
+      ))
+      .limit(1);
+    if (!target) throw new NotFoundError(`Invitation ${cleanId} not found in the authenticated organization.`);
 
-      if (target) {
-        const updateFields: any = {
-          updatedAt: new Date(),
-        };
-        if (data.email) updateFields.email = data.email.toLowerCase().trim();
-        if (data.role) updateFields.role = data.role;
-        if (data.department) updateFields.department = data.department;
-        if (data.status) updateFields.status = data.status;
-
-        const [updated] = await db
-          .update(userInvitations)
-          .set(updateFields)
-          .where(eq(userInvitations.id, target.id))
-          .returning();
-
-        // Audit log (non-blocking)
-        try {
-          const activeTenantId = target.tenantId || (typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId) ? tenantId : null);
-          if (activeTenantId) {
-            await db.insert(auditLogs).values({
-              tenantId: activeTenantId,
-              action: "UPDATE_USER_INVITATION",
-              entityType: "Invitation",
-              entityId: target.id,
-              oldValues: { email: target.email, role: target.role, department: target.department, status: target.status },
-              newValues: updateFields,
-              ipAddress: "192.168.1.10",
-            });
-          }
-        } catch (e) {}
-
-        return {
-          id: updated.id,
-          email: updated.email,
-          role: updated.role,
-          department: updated.department,
-          invitedBy: updated.invitedBy,
-          sentDate: updated.sentDate,
-          status: updated.status,
-        };
-      }
-    } catch (err: any) {
-      console.warn("updateInvitation DB error:", err.message);
-    }
-
-    if (memIndex !== -1) {
-      return inMemoryInvitations[memIndex];
-    }
-    return { success: true, id: cleanId, ...data };
+    const updateFields: any = { updatedAt: new Date() };
+    if (data.email) updateFields.email = data.email.toLowerCase().trim();
+    if (data.role) updateFields.role = data.role;
+    if (data.department) updateFields.department = data.department;
+    if (data.status) updateFields.status = data.status;
+    const [updated] = await db
+      .update(userInvitations)
+      .set(updateFields)
+      .where(and(eq(userInvitations.id, target.id), eq(userInvitations.tenantId, tenantId)))
+      .returning();
+    if (!updated) throw new NotFoundError(`Invitation ${cleanId} not found in the authenticated organization.`);
+    await db.insert(auditLogs).values({
+      tenantId,
+      action: "UPDATE_USER_INVITATION",
+      entityType: "Invitation",
+      entityId: target.id,
+      oldValues: { email: target.email, role: target.role, department: target.department, status: target.status },
+      newValues: updateFields,
+    });
+    return {
+      id: updated.id,
+      email: updated.email,
+      role: updated.role,
+      department: updated.department,
+      invitedBy: updated.invitedBy,
+      sentDate: updated.sentDate,
+      status: updated.status,
+    };
   }
 
 
@@ -1375,14 +1187,13 @@ export class AdminService {
       } catch (_) {}
 
       if (roleList) {
-        return roleList.map((r, idx) => {
+        return roleList.map((r) => {
           const assignedCount = userRoleList.filter((ur) => ur.roleId === r.id).length;
 
           return {
-            id: r.id || `ROL-0${idx + 1}`,
-            dbId: r.id,
+            id: r.id,
             code: r.code,
-            name: r.name,
+            name: normalizeRoleDisplayName(r.code, r.name),
             description: r.description || "Custom enterprise operational scope",
             userCount: assignedCount,
             isSystem: r.isSystem,
@@ -1397,31 +1208,54 @@ export class AdminService {
     }
   }
 
-  async createRole(tenantId: string | undefined, input: { name: string; description?: string }) {
+  async createRole(
+    tenantId: string | undefined,
+    input: { name: string; description?: string; _actorRole?: string; _actorIsMasterAdmin?: boolean }
+  ) {
     if (!input.name || !input.name.trim()) {
-      throw new ValidationError("Role title/name is required.");
+      throw new ValidationError("Role Name is required.");
     }
 
-    const code = input.name.toLowerCase().trim().replace(/[^a-z0-9]/g, "_");
+    const cleanName = input.name.trim();
+    const code = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!code) {
+      throw new ValidationError("Role Name must contain alphanumeric characters.");
+    }
+
+    // Block creation of privileged/system roles via standard tenant role form
+    if (code === "master_admin" || cleanName.toLowerCase() === "master admin" || isPrivilegedRole(code) || isPrivilegedRole(cleanName)) {
+      if (!input._actorIsMasterAdmin) {
+        throw new ForbiddenError("Unauthorized: Privileged system roles cannot be created via custom role creation.");
+      }
+      if (code === "master_admin" || cleanName.toLowerCase() === "master admin") {
+        throw new ForbiddenError("Master Admin system role cannot be duplicated.");
+      }
+    }
 
     try {
       let activeTenantId: string | null = null;
-      if (typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+      if (isUuidString(tenantId)) {
         const [foundTenant] = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-        if (foundTenant) {
-          activeTenantId = foundTenant.id;
-        } else {
-          const [demoTenant] = await db.select({ id: tenants.id }).from(tenants).limit(1);
-          activeTenantId = demoTenant?.id || null;
-        }
-      } else {
+        activeTenantId = foundTenant?.id || null;
+      }
+      if (!activeTenantId) {
         const [demoTenant] = await db.select({ id: tenants.id }).from(tenants).limit(1);
         activeTenantId = demoTenant?.id || null;
       }
 
-      const [existing] = await db.select().from(roles).where(eq(roles.code, code)).limit(1);
-      if (existing) {
-        throw new ConflictError(`A role with code '${code}' already exists.`);
+      const existing = await db
+        .select()
+        .from(roles)
+        .where(
+          and(
+            or(eq(roles.code, code), sql`LOWER(${roles.name}) = ${cleanName.toLowerCase()}`),
+            activeTenantId ? or(eq(roles.tenantId, activeTenantId), eq(roles.isSystem, true), isNull(roles.tenantId)) : sql`true`
+          )
+        )
+        .limit(1);
+
+      if (existing.length > 0) {
+        throw new ConflictError(`Role "${cleanName}" already exists.`);
       }
 
       const [newRole] = await db
@@ -1429,7 +1263,7 @@ export class AdminService {
         .values({
           tenantId: activeTenantId,
           code,
-          name: input.name.trim(),
+          name: cleanName,
           description: input.description || "Custom enterprise operational scope",
           isSystem: false,
         })
@@ -1450,104 +1284,98 @@ export class AdminService {
 
       return {
         id: newRole.id,
-        dbId: newRole.id,
         code: newRole.code,
-        name: newRole.name,
+        name: normalizeRoleDisplayName(newRole.code, newRole.name),
         description: newRole.description,
         userCount: 0,
         isSystem: false,
         createdAt: newRole.createdAt instanceof Date ? newRole.createdAt.toISOString() : String(newRole.createdAt),
       };
     } catch (err: any) {
-      if (err instanceof ConflictError || err instanceof ValidationError) throw err;
+      if (err instanceof ConflictError || err instanceof ValidationError || err instanceof ForbiddenError) throw err;
       console.warn("createRole DB insertion failed:", err.message);
       throw err;
     }
   }
 
-  async updateRole(tenantId: string | undefined, id: string, input: { name?: string; description?: string }) {
+  async updateRole(
+    tenantId: string | undefined,
+    id: string,
+    input: { name?: string; description?: string; _actorRole?: string; _actorIsMasterAdmin?: boolean }
+  ) {
     try {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-      let targetRole: any = null;
+      const isUuid = isUuidString(id);
+      const [targetRole] = await db
+        .select()
+        .from(roles)
+        .where(isUuid ? eq(roles.id, id) : eq(roles.code, id))
+        .limit(1);
 
-      if (isUuid) {
-        const [found] = await db.select().from(roles).where(eq(roles.id, id)).limit(1);
-        targetRole = found;
-      } else {
-        const [found] = await db.select().from(roles).where(eq(roles.code, id)).limit(1);
-        targetRole = found;
+      if (!targetRole) {
+        throw new NotFoundError(`Role with ID ${id} not found.`);
       }
 
-      if (targetRole) {
-        const updateValues: any = { updatedAt: new Date() };
-        if (input.name) updateValues.name = input.name.trim();
-        if (input.description !== undefined) updateValues.description = input.description.trim();
-
-        const [updated] = await db.update(roles).set(updateValues).where(eq(roles.id, targetRole.id)).returning();
-
-        return {
-          id: updated.id,
-          dbId: updated.id,
-          code: updated.code,
-          name: updated.name,
-          description: updated.description,
-          userCount: 1,
-          isSystem: updated.isSystem,
-          createdAt: updated.createdAt instanceof Date ? updated.createdAt.toISOString() : String(updated.createdAt),
-        };
+      if (targetRole.isSystem && !input._actorIsMasterAdmin && String(input._actorRole || "").toLowerCase() !== "admin") {
+        throw new ForbiddenError("System roles cannot be modified by non-administrator accounts.");
       }
+      if (isUuidString(tenantId) && targetRole.tenantId && targetRole.tenantId !== tenantId && !input._actorIsMasterAdmin) {
+        throw new ForbiddenError("Access denied: Role belongs to another organization.");
+      }
+
+      const updateValues: any = { updatedAt: new Date() };
+      if (input.name) updateValues.name = input.name.trim();
+      if (input.description !== undefined) updateValues.description = input.description.trim();
+
+      const [updated] = await db.update(roles).set(updateValues).where(eq(roles.id, targetRole.id)).returning();
+
+      return {
+        id: updated.id,
+        code: updated.code,
+        name: normalizeRoleDisplayName(updated.code, updated.name),
+        description: updated.description,
+        userCount: 0,
+        isSystem: updated.isSystem,
+        createdAt: updated.createdAt instanceof Date ? updated.createdAt.toISOString() : String(updated.createdAt),
+      };
     } catch (err: any) {
+      if (err instanceof ForbiddenError || err instanceof NotFoundError) throw err;
       console.warn("updateRole DB update failed:", err.message);
       throw err;
     }
-
-    const idx = inMemoryRoles.findIndex((r) => r.id === id || r.code === id);
-    if (idx !== -1) {
-      inMemoryRoles[idx] = {
-        ...inMemoryRoles[idx],
-        name: input.name || inMemoryRoles[idx].name,
-        description: input.description !== undefined ? input.description : inMemoryRoles[idx].description,
-      };
-      return inMemoryRoles[idx];
-    }
-
-    throw new NotFoundError(`Role with ID ${id} not found.`);
   }
 
-  async deleteRole(tenantId: string | undefined, id: string) {
+  async deleteRole(
+    tenantId: string | undefined,
+    id: string,
+    actor?: { actorRole?: string; actorIsMasterAdmin?: boolean }
+  ) {
     try {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-      let targetRole: any = null;
+      const isUuid = isUuidString(id);
+      const [targetRole] = await db
+        .select()
+        .from(roles)
+        .where(isUuid ? eq(roles.id, id) : eq(roles.code, id))
+        .limit(1);
 
-      if (isUuid) {
-        const [found] = await db.select().from(roles).where(eq(roles.id, id)).limit(1);
-        targetRole = found;
-      } else {
-        const [found] = await db.select().from(roles).where(eq(roles.code, id)).limit(1);
-        targetRole = found;
+      if (!targetRole) {
+        throw new NotFoundError(`Role with ID ${id} not found.`);
+      }
+      if (targetRole.isSystem || isPrivilegedRole(targetRole.code)) {
+        throw new ForbiddenError(`Built-in or privileged role "${targetRole.name}" cannot be deleted.`);
+      }
+      if (isUuidString(tenantId) && targetRole.tenantId && targetRole.tenantId !== tenantId && !actor?.actorIsMasterAdmin) {
+        throw new ForbiddenError("Access denied: Role belongs to another organization.");
       }
 
-      if (targetRole) {
-        try {
-          await db.delete(userRoles).where(eq(userRoles.roleId, targetRole.id));
-        } catch (_) {}
-        try {
-          await db.delete(rolePermissions).where(eq(rolePermissions.roleId, targetRole.id));
-        } catch (_) {}
-
-        await db.delete(roles).where(eq(roles.id, targetRole.id));
-        return { success: true, message: `Role "${targetRole.name}" deleted successfully.` };
-      }
+      await db.delete(userRoles).where(eq(userRoles.roleId, targetRole.id)).catch(() => {});
+      await db.delete(rolePermissions).where(eq(rolePermissions.roleId, targetRole.id)).catch(() => {});
+      await db.delete(roles).where(eq(roles.id, targetRole.id));
+      return { success: true, message: `Role "${targetRole.name}" deleted successfully.` };
     } catch (err: any) {
+      if (err instanceof ForbiddenError || err instanceof NotFoundError) throw err;
       console.warn("deleteRole DB deletion failed:", err.message);
       throw err;
     }
-
-    const idx = inMemoryRoles.findIndex((r) => r.id === id || r.code === id);
-    if (idx !== -1) {
-      inMemoryRoles.splice(idx, 1);
-    }
-    return { success: true, message: "Role deleted successfully." };
   }
 
   private async ensurePermissionsSeeded() {
@@ -1567,35 +1395,9 @@ export class AdminService {
     const PERMISSION_ACTIONS = ["view", "create", "edit", "delete", "approve"];
 
     try {
-      // 1. Ensure Tenant & Plant exist
-      let [demoTenant] = await db.select().from(tenants).limit(1);
-      if (!demoTenant) {
-        [demoTenant] = await db
-          .insert(tenants)
-          .values({
-            name: "BeverageCorp Manufacturing Global Ltd",
-            slug: "beverage-corp",
-            plan: "ENTERPRISE",
-            status: "ACTIVE",
-          })
-          .returning();
-      }
-
-      let [demoPlant] = await db.select().from(plants).where(eq(plants.tenantId, demoTenant.id)).limit(1);
-      if (!demoPlant) {
-        [demoPlant] = await db
-          .insert(plants)
-          .values({
-            tenantId: demoTenant.id,
-            code: "PLT-MEAT-01",
-            name: "Plant 1 - Meat Processing & Smokehouse Facility",
-            city: "Oshawa",
-            state: "Ontario",
-            country: "Canada",
-            timezone: "America/Toronto",
-          })
-          .returning();
-      }
+      // 1. Ensure Tenant lookup (no auto-seeding of dummy plants or beverage tenant)
+      const [demoTenant] = await db.select().from(tenants).limit(1);
+      if (!demoTenant) return;
 
       // 2. Roles are managed by user and explicit migrations, no auto-reseed here.
       // 3. (REMOVED) Do NOT re-insert deleted users. Deleted users must stay deleted permanently.
@@ -1692,7 +1494,7 @@ export class AdminService {
           "Machine Assets": ["view", "create", "edit", "approve"],
           "Work Centers / Lines": ["view", "edit"],
           "Maintenance & CMMS": ["view", "create", "edit", "delete", "approve"],
-          "Production": ["view"],
+          "Production": ["view", "create", "edit"],
         },
         operator: {
           "SKU Master": ["view"],
@@ -1700,6 +1502,73 @@ export class AdminService {
           "Work Centers / Lines": ["view"],
           "Production": ["view", "create", "edit"],
           "Quality Specs": ["view"],
+        },
+        company_admin: {
+          "SKU Master": ["view", "create", "edit", "delete", "approve"],
+          "BOM / Recipe": ["view", "create", "edit", "delete", "approve"],
+          "Work Centers / Lines": ["view", "create", "edit", "delete", "approve"],
+          "Machine Assets": ["view", "create", "edit", "delete", "approve"],
+          "Employees & Skills": ["view", "create", "edit", "delete", "approve"],
+          "Quality Specs": ["view", "create", "edit", "delete", "approve"],
+          "Production": ["view", "create", "edit", "delete", "approve"],
+          "Maintenance & CMMS": ["view", "create", "edit", "delete", "approve"],
+          "Data Migration": ["view", "create", "edit", "delete", "approve"],
+          "Audit Trail": ["view", "create", "edit", "delete", "approve"],
+          "Reports & Exports": ["view", "create", "edit", "delete", "approve"],
+        },
+        planner: {
+          "SKU Master": ["view", "create", "edit"],
+          "BOM / Recipe": ["view", "create", "edit"],
+          "Work Centers / Lines": ["view", "edit"],
+          "Machine Assets": ["view"],
+          "Production": ["view", "create", "edit", "delete", "approve"],
+          "Reports & Exports": ["view", "create"],
+        },
+        supervisor: {
+          "SKU Master": ["view"],
+          "BOM / Recipe": ["view"],
+          "Work Centers / Lines": ["view", "edit"],
+          "Machine Assets": ["view"],
+          "Employees & Skills": ["view"],
+          "Quality Specs": ["view"],
+          "Production": ["view", "create", "edit", "approve"],
+          "Maintenance & CMMS": ["view", "create", "edit"],
+          "Reports & Exports": ["view"],
+        },
+        line_lead: {
+          "SKU Master": ["view"],
+          "BOM / Recipe": ["view"],
+          "Work Centers / Lines": ["view"],
+          "Machine Assets": ["view"],
+          "Quality Specs": ["view"],
+          "Production": ["view", "create", "edit"],
+          "Maintenance & CMMS": ["view", "create"],
+        },
+        warehouse: {
+          "SKU Master": ["view"],
+          "BOM / Recipe": ["view"],
+          "Production": ["view"],
+          "Reports & Exports": ["view"],
+        },
+        ci_engineer: {
+          "SKU Master": ["view"],
+          "BOM / Recipe": ["view", "edit"],
+          "Work Centers / Lines": ["view"],
+          "Machine Assets": ["view"],
+          "Quality Specs": ["view"],
+          "Production": ["view"],
+          "Maintenance & CMMS": ["view"],
+          "Reports & Exports": ["view", "create"],
+        },
+        executive: {
+          "SKU Master": ["view"],
+          "BOM / Recipe": ["view"],
+          "Work Centers / Lines": ["view"],
+          "Machine Assets": ["view"],
+          "Quality Specs": ["view"],
+          "Production": ["view", "approve"],
+          "Audit Trail": ["view"],
+          "Reports & Exports": ["view", "create"],
         },
       };
 
@@ -2494,7 +2363,7 @@ export class AdminService {
 
       logs = dbLogs.map((item, idx) => {
         const u = userList.find((usr) => usr.id === item.userId);
-        const userName = u ? `${u.firstName} ${u.lastName}` : "Ronald Robinson";
+        const userName = u ? `${u.firstName} ${u.lastName}` : "Sarah Jenkins";
         return {
           auditId: `AUD-${item.id.substring(0, 4).toUpperCase() || (3600 + idx)}`,
           id: item.id,
@@ -2591,6 +2460,7 @@ export class AdminService {
         OR ${auditLogs.entityId} = ${id}
         OR lower(replace(${auditLogs.id}::text, '-', '')) LIKE ${cleanId + "%"}
         OR lower(substring(${auditLogs.id}::text from 1 for 4)) = ${cleanId}
+        OR lower(right(${auditLogs.id}::text, 4)) = ${cleanId}
       `);
     } catch (e: any) {
       console.warn("deleteAuditLog DB error:", e.message);
@@ -2972,7 +2842,7 @@ export class AdminService {
       tier: data.tier || "ENTERPRISE TIER ACTIVE",
       edgeHealth: data.edgeHealth || "99.99% HEALTH",
       status: data.status || "PUBLISHED",
-      generatedBy: data.generatedBy || "Ronald Robinson",
+      generatedBy: data.generatedBy || "Sarah Jenkins",
       metrics: data.metrics || {},
     };
 
@@ -3034,7 +2904,7 @@ export class AdminService {
         tier: reports.tenantTier,
         edgeHealth: reports.edgeTelemetryHealth,
         status: "AUDITED",
-        generatedBy: "Ronald Robinson",
+        generatedBy: "Sarah Jenkins",
         metrics: reports,
       }).onConflictDoNothing();
 
@@ -3345,6 +3215,7 @@ export class AdminService {
       `);
     } catch (err: any) {
       console.warn("DB createBarcodeFormat error:", err.message);
+      throw new Error(`Database error saving barcode format: ${err.message}`);
     }
 
     return {

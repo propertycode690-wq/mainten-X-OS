@@ -62,13 +62,13 @@ export async function seedProcessingPackaging() {
       (
         'MC-PACK-01', 'PLT-01', 'PACK-FILL-01', 'Rotary Aseptic Monobloc Filler', 'LINE-1',
         'PACKAGING', 'RUNNING', 6000, 6000, 30000, 28400, 180, '6.80', 18, '94.20',
-        'PO-2026-8801', 'Ronald Robinson',
+        'PO-2026-8801', 'Sarah Jenkins',
         '{"runId": "RUN-PET-500ML", "speedBpm": 100, "fillVolumeMl": 500, "torqueNm": 1.82, "rejectRatePct": 0.63}'::jsonb
       ),
       (
         'MC-PACK-02', 'PLT-01', 'PACK-CAPP-01', 'High-Speed Capper & Vision Inspector', 'LINE-1',
         'PACKAGING', 'RUNNING', 6000, 6000, 30000, 28350, 50, '6.70', 12, '96.10',
-        'PO-2026-8801', 'Ashley Kulcar',
+        'PO-2026-8801', 'Carlos Mendez',
         '{"runId": "RUN-PET-500ML", "visionPassPct": 99.8, "capTorqueMinNm": 1.6, "capTorqueMaxNm": 2.0}'::jsonb
       ),
       (
@@ -159,13 +159,13 @@ export async function seedProcessingPackaging() {
         'EX-PACK-01', 'PLT-01', 'Filler Infeed Starwheel Jam & Micro-Stops', 'PACKAGING', 'P1',
         'Equipment Stoppage', 'PACK-FILL-01',
         'PET bottle preform distortion caused starwheel jam, losing 18 minutes production time.',
-        'Ronald Robinson (Packaging Lead)', 'L1 - Shift Supervisor', 'Active'
+        'Sarah Jenkins (Packaging Lead)', 'L1 - Shift Supervisor', 'Active'
       ),
       (
         'EX-PACK-02', 'PLT-01', 'Cap Vision Reject Rate Threshold Exceeded', 'PACKAGING', 'P2',
         'Quality Deviation', 'PACK-CAPP-01',
         'Optical inspection rejecting 1.2% caps due to supplier liner ovality. Lot quarantined.',
-        'Ashley Kulcar (Capper Op)', 'L2 - Plant Quality Manager', 'Active'
+        'Carlos Mendez (Capper Op)', 'L2 - Plant Quality Manager', 'Active'
       )
       ON CONFLICT (id) DO UPDATE SET
         title = EXCLUDED.title,
@@ -289,7 +289,7 @@ export async function seedProcessingPackaging() {
         'PACKAGING', 'PACK-CAPP-01', 'Magnetic Chuck Capping Turret', 'LINE-1', 'Bottling Line 1',
         'High', 'Root Cause Validated', 'Occurrence Cause',
         'Cap orientation optical sensor blinded by washdown foam residue, causing false queue backups and line stops.',
-        'Ronald Robinson (Packaging Lead)', CURRENT_DATE::text
+        'Sarah Jenkins (Packaging Lead)', CURRENT_DATE::text
       )
       ON CONFLICT (id) DO UPDATE SET
         title = EXCLUDED.title,

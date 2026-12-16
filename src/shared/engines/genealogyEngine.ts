@@ -50,7 +50,7 @@ export function buildSampleTraceabilityTree(lotNumber: string): GenealogyNode {
                 status: "21_CFR_QA_RELEASED",
                 details: {
                   producedQty: "24,000 Cans",
-                  coaSignedBy: "Stephanie Kuzmych (QA Manager & HACCP Lead)",
+                  coaSignedBy: "Dr. Rachel Thorne (QA Manager & HACCP Lead)",
                   mfgDate: "2026-09-01",
                   expiryDate: "2027-09-01",
                 },
@@ -58,19 +58,19 @@ export function buildSampleTraceabilityTree(lotNumber: string): GenealogyNode {
                   {
                     id: "node-ship-1",
                     type: "SHIPMENT",
-                    label: "Refrigerated Carrier Swift Logistics #9921",
+                    label: "Refrigerated Carrier Horizon Express #9921",
                     code: "SHIP-2026-0819",
                     status: "DELIVERED",
                     children: [
                       {
                         id: "node-cust-1",
                         type: "CUSTOMER",
-                        label: "Kroger Supermarkets Distribution Hub #14",
-                        code: "CUST-KROGER-MW",
+                        label: "Crestview Supermarkets Distribution Hub #14",
+                        code: "CUST-CRESTVIEW-MW",
                         status: "ACCEPTED",
                         details: {
                           deliveryTime: "2026-09-04 14:15",
-                          poReference: "PO-KR-99321",
+                          poReference: "PO-CR-99321",
                         },
                       },
                     ],

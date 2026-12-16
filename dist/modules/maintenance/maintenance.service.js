@@ -6,6 +6,7 @@ const database_js_1 = require("../../config/database.js");
 const maintenance_js_1 = require("../../db/schema/maintenance.js");
 const masterData_js_1 = require("../../db/schema/masterData.js");
 const production_js_1 = require("../../db/schema/production.js");
+const ci_js_1 = require("../../db/schema/ci.js");
 const tenants_js_1 = require("../../db/schema/tenants.js");
 const users_js_1 = require("../../db/schema/users.js");
 const common_js_1 = require("../../db/schema/common.js");
@@ -63,10 +64,51 @@ class MaintenanceService {
                 console.warn("Raw work orders query error:", rawErr.message);
             }
         }
-        return rows.map((r) => ({
-            ...r,
-            stage: detectEquipmentStage(r.asset?.name, r.asset?.criticalLevel)
-        }));
+        // Attach spare parts consumed & parsed comments per work order
+        const woIds = rows.map((r) => r.id).filter(Boolean);
+        const partsByWo = new Map();
+        if (woIds.length > 0) {
+            try {
+                const allParts = await database_js_1.db.select().from(maintenance_js_1.spareParts).where((0, drizzle_orm_1.eq)(maintenance_js_1.spareParts.tenantId, tenantId));
+                const partMap = new Map(allParts.map((p) => [p.id, p]));
+                const consRows = await database_js_1.db.select().from(maintenance_js_1.spareConsumption).where((0, drizzle_orm_1.inArray)(maintenance_js_1.spareConsumption.workOrderId, woIds));
+                for (const c of consRows) {
+                    if (!c.workOrderId)
+                        continue;
+                    const sp = c.sparePartId ? partMap.get(c.sparePartId) : null;
+                    const list = partsByWo.get(c.workOrderId) || [];
+                    list.push({
+                        partNo: sp?.partNumber || c.sparePartId,
+                        name: sp?.name || "Spare Part",
+                        qty: Number(c.quantityUsed || 0),
+                        unitCost: Number(c.unitCost || 0),
+                    });
+                    partsByWo.set(c.workOrderId, list);
+                }
+            }
+            catch { }
+        }
+        return rows.map((r) => {
+            const descStr = String(r.description || "");
+            const comments = [];
+            const commentRegex = /\[Comment by ([^\]]+) @ ([^\]]+)\]:\s*(.+)/g;
+            let match;
+            while ((match = commentRegex.exec(descStr)) !== null) {
+                comments.push({ user: match[1], time: match[2], text: match[3].trim() });
+            }
+            const resMatch = descStr.match(/\[(?:Resolution|Repair Action)\]:\s*(.+)/);
+            const partsRequired = partsByWo.get(r.id) || [];
+            const partsCost = partsRequired.reduce((s, p) => s + Number(p.qty || 0) * Number(p.unitCost || 0), 0);
+            return {
+                ...r,
+                partsRequired,
+                partsCost: Number(partsCost.toFixed(2)),
+                partsUsed: partsRequired.map((p) => `${p.name} ×${p.qty}`).join(", "),
+                resolution: resMatch ? resMatch[1].trim() : null,
+                comments,
+                stage: detectEquipmentStage(r.asset?.name, r.asset?.criticalLevel),
+            };
+        });
     }
     async listBreakdowns(tenantId, plantId) {
         if (!(0, tenantContext_js_1.isValidUuid)(tenantId))
@@ -122,6 +164,11 @@ class MaintenanceService {
             console.warn("Users query failed:", userErr.message);
         }
         const userMap = new Map(allUsers.map(u => [u.id, u]));
+        let allLosses = [];
+        try {
+            allLosses = await database_js_1.db.select().from(ci_js_1.ciLosses);
+        }
+        catch { }
         const results = [];
         const matchedWoIds = new Set();
         // Map downtime logs
@@ -142,32 +189,33 @@ class MaintenanceService {
             const status = isResolved
                 ? "Resolved"
                 : (matchedWO?.status === "IN_PROGRESS" ? "Active Repair" : "Open");
+            const matchingLoss = allLosses.find((l) => l.assetId === ast?.assetCode || l.assetId === dt.assetId || l.linkedRcaId === dt.id);
             results.push({
                 id: `BD-2026-${dt.id.slice(0, 4).toUpperCase()}`,
                 dbId: dt.id,
                 downtimeLogId: dt.id,
-                assetId: ast?.assetCode || dt.assetId || "FM-001",
+                assetId: ast?.assetCode || dt.assetId || "—",
                 assetName: ast?.name || "Equipment Machine",
                 stage,
-                plant: "Plant 1 - North Facility",
-                department: "Packaging",
-                line: pline?.name || "Line 1",
+                plant: ast?.plantName || "Plant 1",
+                department: stage === "PROCESSING" ? "Processing" : "Packaging",
+                line: pline?.name || ast?.lineName || "—",
                 startTime: dt.startTime ? new Date(dt.startTime).toISOString() : "",
                 endTime: dt.endTime ? new Date(dt.endTime).toISOString() : null,
                 durationMinutes: dt.durationMinutes || 0,
-                failureCode: dt.reasonCode || "MEC-004",
+                failureCode: dt.reasonCode || "UNPLANNED",
                 failureCategory: dt.category || "Mechanical",
-                symptom: dt.comments || "Industrial Unplanned Stoppage",
+                symptom: dt.comments || "Unplanned Stoppage",
                 severity: matchedWO?.priority === "P1_CRITICAL" ? "Critical" : "High",
                 status,
                 technician: assignedTech,
-                linkedWorkOrder: matchedWO?.woNumber || "-",
-                linkedWorkOrderId: matchedWO?.id,
+                linkedWorkOrder: matchedWO?.woNumber || null,
+                linkedWorkOrderId: matchedWO?.id || null,
                 impact: {
-                    productionLossUnits: 2500,
-                    downtimeCostUSD: (dt.durationMinutes || 20) * 45,
-                    safetyRisk: "Low",
-                    scrapRatePercent: 1.5,
+                    productionLossUnits: matchingLoss ? Number(matchingLoss.unitsLost || 0) : 0,
+                    downtimeCostUSD: matchingLoss ? Number(matchingLoss.financialImpactUSD || 0) : 0,
+                    safetyRisk: matchedWO?.priority === "P1_CRITICAL" ? "Medium" : "Low",
+                    scrapRatePercent: 0,
                 },
             });
         }
@@ -180,20 +228,21 @@ class MaintenanceService {
             const status = isResolved
                 ? "Resolved"
                 : (wo.status === "IN_PROGRESS" ? "Active Repair" : "Open");
+            const matchingLoss = allLosses.find((l) => l.assetId === ast?.assetCode || l.assetId === wo.assetId);
             results.push({
                 id: `BD-${wo.woNumber.replace("WO-", "")}`,
                 dbId: wo.id,
                 workOrderId: wo.id,
-                assetId: ast?.assetCode || wo.assetId || "FM-001",
+                assetId: ast?.assetCode || wo.assetId || "—",
                 assetName: ast?.name || "Equipment Machine",
                 stage: detectEquipmentStage(ast?.name, ast?.criticalLevel),
-                plant: "Plant 1 - North Facility",
+                plant: ast?.plantName || "Plant 1",
                 department: "Packaging",
-                line: "Line 1",
+                line: ast?.lineName || "—",
                 startTime: wo.createdAt ? new Date(wo.createdAt).toISOString() : "",
                 endTime: wo.completedAt ? new Date(wo.completedAt).toISOString() : null,
                 durationMinutes: wo.actualHours ? Math.round(Number(wo.actualHours) * 60) : 0,
-                failureCode: "MEC-004",
+                failureCode: "UNPLANNED",
                 failureCategory: "Mechanical",
                 symptom: wo.description || wo.title,
                 severity: wo.priority === "P1_CRITICAL" ? "Critical" : (wo.priority === "HIGH" ? "High" : "Medium"),
@@ -202,10 +251,10 @@ class MaintenanceService {
                 linkedWorkOrder: wo.woNumber,
                 linkedWorkOrderId: wo.id,
                 impact: {
-                    productionLossUnits: 2000,
-                    downtimeCostUSD: 3000,
-                    safetyRisk: "Low",
-                    scrapRatePercent: 1.2,
+                    productionLossUnits: matchingLoss ? Number(matchingLoss.unitsLost || 0) : 0,
+                    downtimeCostUSD: matchingLoss ? Number(matchingLoss.financialImpactUSD || 0) : 0,
+                    safetyRisk: wo.priority === "P1_CRITICAL" ? "Medium" : "Low",
+                    scrapRatePercent: 0,
                 },
             });
         }
@@ -542,7 +591,12 @@ class MaintenanceService {
             }).where((0, drizzle_orm_1.eq)(production_js_1.downtimeLogs.id, target.dt.id));
             if (target.assetId) {
                 await database_js_1.db.update(masterData_js_1.assets).set({ status: "OPERATIONAL", updatedAt: new Date() }).where((0, drizzle_orm_1.eq)(masterData_js_1.assets.id, target.assetId));
-                await database_js_1.db.update(maintenance_js_1.workOrders).set({ status: "COMPLETED", completedAt: new Date(), updatedAt: new Date() }).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.tenantId, tenantId), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.assetId, target.assetId), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.type, "EMERGENCY_BREAKDOWN")));
+                await database_js_1.db.update(maintenance_js_1.workOrders).set({
+                    status: "COMPLETED",
+                    actualHours: (duration / 60).toFixed(2),
+                    completedAt: new Date(),
+                    updatedAt: new Date(),
+                }).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.tenantId, tenantId), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.assetId, target.assetId), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.type, "EMERGENCY_BREAKDOWN")));
             }
         }
         else if (target?.type === "workOrder") {
@@ -575,6 +629,8 @@ class MaintenanceService {
         return { id, deleted: true };
     }
     async listHistory(tenantId, plantId) {
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId))
+            return [];
         const completedWOs = await database_js_1.db.query.workOrders.findMany({
             where: (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.tenantId, tenantId), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.status, "COMPLETED"), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.status, "CLOSED"), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.status, "VERIFIED"))),
             with: {
@@ -588,29 +644,50 @@ class MaintenanceService {
         const assetMap = new Map(allAssets.map(a => [a.id, a]));
         const allUsers = await database_js_1.db.select().from(users_js_1.users).where((0, drizzle_orm_1.eq)(users_js_1.users.tenantId, tenantId));
         const userMap = new Map(allUsers.map(u => [u.id, u]));
+        // Load real spare parts & consumption records for cost and parts calculation
+        const allSpareParts = await database_js_1.db.select().from(maintenance_js_1.spareParts).where((0, drizzle_orm_1.eq)(maintenance_js_1.spareParts.tenantId, tenantId));
+        const spareMap = new Map(allSpareParts.map(p => [p.id, p]));
+        const woIds = completedWOs.map(w => w.id);
+        const consumptionByWo = new Map();
+        if (woIds.length > 0) {
+            const consumptions = await database_js_1.db.select().from(maintenance_js_1.spareConsumption).where((0, drizzle_orm_1.inArray)(maintenance_js_1.spareConsumption.workOrderId, woIds));
+            for (const c of consumptions) {
+                if (!c.workOrderId)
+                    continue;
+                const entry = consumptionByWo.get(c.workOrderId) || { parts: [], totalCost: 0 };
+                const sp = c.sparePartId ? spareMap.get(c.sparePartId) : null;
+                entry.parts.push(`${sp?.name || sp?.partNumber || "Spare Part"} ×${c.quantityUsed}`);
+                entry.totalCost += Number(c.quantityUsed || 0) * Number(c.unitCost || 0);
+                consumptionByWo.set(c.workOrderId, entry);
+            }
+        }
         const historyItems = [];
         for (const wo of completedWOs) {
             const ast = wo.asset || (wo.assetId ? assetMap.get(wo.assetId) : null);
-            const tech = wo.assignedUser ? `${wo.assignedUser.firstName} ${wo.assignedUser.lastName}` : "David Markov";
+            const tech = wo.assignedUser ? `${wo.assignedUser.firstName} ${wo.assignedUser.lastName}` : (wo.reportedBy || "Unassigned");
             const dateObj = wo.completedAt || wo.updatedAt || wo.createdAt;
             const dStr = dateObj ? new Date(dateObj).toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
-            const tStr = dateObj ? new Date(dateObj).toTimeString().slice(0, 5) : "10:00";
+            const tStr = dateObj ? new Date(dateObj).toTimeString().slice(0, 5) : "00:00";
+            const consumed = consumptionByWo.get(wo.id);
+            const partsUsedStr = consumed && consumed.parts.length > 0 ? consumed.parts.join(", ") : "None";
+            const partsCost = consumed ? Number(consumed.totalCost.toFixed(2)) : 0;
             historyItems.push({
                 id: `HIST-${wo.woNumber.replace("WO-", "")}`,
                 date: dStr,
                 time: tStr,
-                assetId: ast?.assetCode || "FM-001",
+                assetId: ast?.assetCode || "—",
                 assetName: ast?.name || "Equipment Machine",
+                stage: detectEquipmentStage(ast?.name, ast?.type, ast?.lineName),
                 type: wo.type === "PREVENTIVE" ? "Preventive Maintenance" : (wo.type === "CALIBRATION" ? "Calibration" : "Breakdown Repair"),
                 taskTitle: wo.title,
                 technician: tech,
-                downtimeMinutes: wo.actualHours ? Math.round(Number(wo.actualHours) * 60) : 45,
-                partsUsed: "Standard Maintenance Supplies",
-                costUSD: 250.00,
+                downtimeMinutes: wo.actualHours ? Math.round(Number(wo.actualHours) * 60) : 0,
+                partsUsed: partsUsedStr,
+                costUSD: partsCost,
                 status: "Verified & Closed",
-                rootCause: wo.description || "Operational wear & scheduled intervention",
-                actionTaken: "Full inspection and component replacement executed according to standard operating procedure.",
-                signoffBy: "Maintenance Lead",
+                rootCause: wo.description || "Operational intervention",
+                actionTaken: wo.description || "Work order completed and verified.",
+                signoffBy: wo.reportedBy || "Maintenance Lead",
                 complianceRef: "ISO-55001 / GMP"
             });
         }
@@ -620,30 +697,88 @@ class MaintenanceService {
                 continue;
             const ast = dt.assetId ? assetMap.get(dt.assetId) : null;
             const loggedUser = dt.loggedBy ? userMap.get(dt.loggedBy) : null;
-            const tech = loggedUser ? `${loggedUser.firstName} ${loggedUser.lastName}` : "David Markov";
+            const tech = loggedUser ? `${loggedUser.firstName} ${loggedUser.lastName}` : "Maintenance Team";
             const dateObj = dt.endTime || dt.startTime;
             const dStr = dateObj ? new Date(dateObj).toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
-            const tStr = dateObj ? new Date(dateObj).toTimeString().slice(0, 5) : "12:00";
+            const tStr = dateObj ? new Date(dateObj).toTimeString().slice(0, 5) : "00:00";
             historyItems.push({
                 id: `HIST-BD-${dt.id.slice(0, 4).toUpperCase()}`,
                 date: dStr,
                 time: tStr,
-                assetId: ast?.assetCode || "FM-001",
+                assetId: ast?.assetCode || "—",
                 assetName: ast?.name || "Equipment Machine",
+                stage: detectEquipmentStage(ast?.name, ast?.type, ast?.lineName),
                 type: "Breakdown Repair",
-                taskTitle: dt.comments || `Emergency Repair: ${dt.reasonCode}`,
+                taskTitle: dt.comments || `Breakdown Repair: ${dt.reasonCode}`,
                 technician: tech,
-                downtimeMinutes: dt.durationMinutes || 30,
-                partsUsed: "OEM Replacement Parts",
-                costUSD: (dt.durationMinutes || 30) * 12,
+                downtimeMinutes: dt.durationMinutes || 0,
+                partsUsed: "—",
+                costUSD: 0,
                 status: "Verified & Closed",
-                rootCause: `${dt.category}: ${dt.reasonCode}`,
-                actionTaken: dt.comments || "Diagnostic completed, parts swapped, and machine test cycle passed.",
+                rootCause: `${dt.category || "Mechanical"}: ${dt.reasonCode || "Stoppage"}`,
+                actionTaken: dt.comments || "Resolved and restored to service.",
                 signoffBy: "Shift Supervisor",
                 complianceRef: "GMP-SOP-M04"
             });
         }
-        return historyItems;
+        // Include completed PM schedule executions
+        const executedPMs = await database_js_1.db
+            .select()
+            .from(maintenance_js_1.pmSchedules)
+            .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.pmSchedules.tenantId, tenantId), (0, drizzle_orm_1.isNotNull)(maintenance_js_1.pmSchedules.lastPerformedDate)));
+        for (const pm of executedPMs) {
+            const ast = pm.assetId ? assetMap.get(pm.assetId) : null;
+            const tpl = pm.checklistTemplate || {};
+            const dateObj = pm.lastPerformedDate;
+            const dStr = dateObj ? new Date(dateObj).toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
+            const tStr = dateObj ? new Date(dateObj).toTimeString().slice(0, 5) : "00:00";
+            historyItems.push({
+                id: `HIST-PM-${(pm.scheduleCode || pm.id).slice(0, 8).toUpperCase()}`,
+                date: dStr,
+                time: tStr,
+                assetId: ast?.assetCode || "—",
+                assetName: ast?.name || "Equipment Machine",
+                stage: detectEquipmentStage(ast?.name, ast?.type, ast?.lineName),
+                type: "Preventive Maintenance",
+                taskTitle: pm.title,
+                technician: tpl.technician || tpl.assignedTo || "Maintenance Team",
+                downtimeMinutes: Number(tpl.estimatedMinutes || 0),
+                partsUsed: "PM Inspection Checklist",
+                costUSD: 0,
+                status: pm.status === "Failed" ? "Passed with Exceptions" : "Verified & Closed",
+                rootCause: `Scheduled ${pm.frequency || "Routine"} Preventive Maintenance`,
+                actionTaken: tpl.technicianNotes || "PM checklist executed and signed off.",
+                signoffBy: tpl.technician || "Maintenance Lead",
+                complianceRef: "PM-GMP-SOP"
+            });
+        }
+        // Include completed instrument calibrations
+        const calRows = await database_js_1.db.select().from(maintenance_js_1.calibrations).where((0, drizzle_orm_1.eq)(maintenance_js_1.calibrations.tenantId, tenantId));
+        for (const cal of calRows) {
+            const ast = cal.assetId ? assetMap.get(cal.assetId) : null;
+            const dateObj = cal.calibrationDate;
+            const dStr = dateObj ? new Date(dateObj).toISOString().split("T")[0] : new Date().toISOString().split("T")[0];
+            historyItems.push({
+                id: `HIST-CAL-${(cal.certificateNumber || cal.id).slice(0, 8).toUpperCase()}`,
+                date: dStr,
+                time: "09:00",
+                assetId: ast?.assetCode || "—",
+                assetName: ast?.name || "Instrument",
+                stage: detectEquipmentStage(ast?.name, ast?.type, ast?.lineName),
+                type: "Calibration",
+                taskTitle: `Calibration: ${cal.instrumentName}`,
+                technician: "Metrology / QA Calibration",
+                downtimeMinutes: 0,
+                partsUsed: "Calibration Standard",
+                costUSD: 0,
+                status: cal.status || "VALID",
+                rootCause: "Scheduled Metrology & Sensor Calibration",
+                actionTaken: `Certificate: ${cal.certificateNumber || "N/A"} • Error: ${cal.accuracyError || "0.02"}`,
+                signoffBy: "QA / Maintenance Lead",
+                complianceRef: cal.certificateNumber || "ISO-17025"
+            });
+        }
+        return historyItems.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     }
     async exportHistoryDossier(tenantId, id) {
         // Generate an audit trail / dossier acknowledgement for the given record ID
@@ -741,13 +876,14 @@ class MaintenanceService {
         try {
             await database_js_1.pool.query(`INSERT INTO ci_verified_solutions (
           id, asset_id, asset_name, failure_mode, symptom, root_cause, 
-          solution_steps, parts_used, verified_by, verified_date, status, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+          solution_steps, parts_used, verified_by, verified_date, status, tenant_id, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
         ON CONFLICT (id) DO UPDATE SET 
           symptom = EXCLUDED.symptom,
           root_cause = EXCLUDED.root_cause,
           solution_steps = EXCLUDED.solution_steps,
-          status = EXCLUDED.status`, [
+          status = EXCLUDED.status,
+          tenant_id = COALESCE(ci_verified_solutions.tenant_id, EXCLUDED.tenant_id)`, [
                 draftId,
                 assetCode,
                 assetName,
@@ -758,7 +894,8 @@ class MaintenanceService {
                 input.partsUsed || "None",
                 input.verifiedBy || "Technician",
                 new Date().toISOString().substring(0, 10),
-                "Draft"
+                "Draft",
+                (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null
             ]);
         }
         catch (err) {
@@ -801,15 +938,16 @@ class MaintenanceService {
         try {
             await database_js_1.pool.query(`INSERT INTO ci_verified_solutions (
           id, asset_id, asset_name, failure_mode, symptom, root_cause, 
-          solution_steps, parts_used, source_rca_id, verified_by, verified_date, status, created_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+          solution_steps, parts_used, source_rca_id, verified_by, verified_date, status, tenant_id, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
         ON CONFLICT (id) DO UPDATE SET 
           symptom = EXCLUDED.symptom,
           root_cause = EXCLUDED.root_cause,
           solution_steps = EXCLUDED.solution_steps,
           parts_used = EXCLUDED.parts_used,
           verified_by = EXCLUDED.verified_by,
-          status = EXCLUDED.status`, [
+          status = EXCLUDED.status,
+          tenant_id = COALESCE(ci_verified_solutions.tenant_id, EXCLUDED.tenant_id)`, [
                 solId,
                 assetCode,
                 assetName,
@@ -821,7 +959,8 @@ class MaintenanceService {
                 input.sourceRcaId || null,
                 verifiedBy,
                 verifiedDate,
-                "Published"
+                "Published",
+                (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : null
             ]);
             // Also update failure_codes standardResolution if failureMode exists and tenantId is a valid uuid
             if (failureMode && (0, tenantContext_js_1.isValidUuid)(tenantId)) {
@@ -856,7 +995,7 @@ class MaintenanceService {
             if (user)
                 return user.id;
         }
-        // Clean out parenthesized role/specialty, e.g. "Ronald Robinson (Electrical Specialist)" -> "Ronald Robinson"
+        // Clean out parenthesized role/specialty, e.g. "Sarah Jenkins (Electrical Specialist)" -> "Sarah Jenkins"
         const cleanName = raw.replace(/\(.*?\)/g, "").trim();
         if (!cleanName)
             return null;
@@ -975,6 +1114,7 @@ class MaintenanceService {
                 message: `${input.type || "Corrective"} work order (${woNumber}) created with priority ${input.priority || "HIGH"}.`,
                 category: "Work Orders",
                 severity: input.priority === "P1" || input.priority === "P1_CRITICAL" ? "CRITICAL" : "INFO",
+                targetRole: "MAINTENANCE",
                 isRead: false,
                 linkUrl: "/maintenance/work-orders",
             });
@@ -1060,12 +1200,19 @@ class MaintenanceService {
         if (rawTech !== undefined) {
             resolvedUserId = await this.resolveTechnicianUserId(rawTech, tId);
         }
+        const resolutionNote = input.resolution || input.repairAction;
+        let nextDescription = input.description !== undefined ? input.description : (input.issue !== undefined ? input.issue : undefined);
+        if (resolutionNote) {
+            const baseDesc = nextDescription !== undefined ? nextDescription : (wo.description || "");
+            if (!String(baseDesc).includes(resolutionNote)) {
+                nextDescription = `${baseDesc}\n[Resolution]: ${resolutionNote}`.trim();
+            }
+        }
         const [updated] = await database_js_1.db
             .update(maintenance_js_1.workOrders)
             .set({
             ...(input.title ? { title: input.title } : {}),
-            ...(input.description !== undefined ? { description: input.description } : {}),
-            ...(input.issue !== undefined && !input.description ? { description: input.issue } : {}),
+            ...(nextDescription !== undefined ? { description: nextDescription } : {}),
             ...(input.type ? { type: input.type.toUpperCase() } : {}),
             ...(input.priority ? { priority: input.priority } : {}),
             ...(normalizedStatus ? { status: normalizedStatus } : {}),
@@ -1151,7 +1298,7 @@ class MaintenanceService {
             const freq = s.frequency ? s.frequency.charAt(0).toUpperCase() + s.frequency.slice(1).toLowerCase() : "Weekly";
             const dueStr = s.nextDueDate ? new Date(s.nextDueDate).toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10);
             const lastCompStr = s.lastPerformedDate ? new Date(s.lastPerformedDate).toISOString().substring(0, 10) : "-";
-            const assignedTo = s.checklistTemplate?.assignedTo || "David Markov (Maintenance Lead)";
+            const assignedTo = s.checklistTemplate?.assignedTo || "Marcus Vance (Maintenance Lead)";
             return {
                 id: s.scheduleCode || s.id,
                 scheduleCode: s.scheduleCode,
@@ -1168,6 +1315,9 @@ class MaintenanceService {
                 assignedTo: assignedTo,
                 assignedTechnician: assignedTo,
                 templateId: s.checklistTemplate?.templateId || "CHK-001",
+                templateName: s.checklistTemplate?.templateName || s.title,
+                sections: s.checklistTemplate?.sections || [],
+                technicianNotes: s.checklistTemplate?.technicianNotes || "",
                 priority: s.checklistTemplate?.priority || "P2 - High",
                 estimatedMinutes: s.checklistTemplate?.estimatedMinutes || 45,
                 isActive: s.isActive,
@@ -1229,7 +1379,7 @@ class MaintenanceService {
             nextDueDate,
             status: statusValue,
             checklistTemplate: {
-                assignedTo: input.assignedTo || "David Markov (Maintenance Lead)",
+                assignedTo: input.assignedTo || "Marcus Vance (Maintenance Lead)",
                 templateId: input.templateId || "CHK-001",
                 priority: input.priority || "P2 - High",
                 estimatedMinutes: 45,
@@ -1251,8 +1401,8 @@ class MaintenanceService {
             dueNext: `${dueStr} 08:00`,
             lastCompleted: "-",
             status: schedule.status,
-            assignedTo: input.assignedTo || "David Markov (Maintenance Lead)",
-            assignedTechnician: input.assignedTo || "David Markov (Maintenance Lead)",
+            assignedTo: input.assignedTo || "Marcus Vance (Maintenance Lead)",
+            assignedTechnician: input.assignedTo || "Marcus Vance (Maintenance Lead)",
             templateId: input.templateId || "CHK-001",
             priority: input.priority || "P2 - High",
             isActive: true,
@@ -1306,7 +1456,7 @@ class MaintenanceService {
             dueDate: dueStr,
             dueNext: `${dueStr} 08:00`,
             status: updated.status,
-            assignedTo: input.assignedTo || updated.checklistTemplate?.assignedTo || "David Markov",
+            assignedTo: input.assignedTo || updated.checklistTemplate?.assignedTo || "Marcus Vance",
             isActive: updated.isActive,
         };
     }
@@ -1362,7 +1512,7 @@ class MaintenanceService {
             const updatedTemplate = {
                 templateId: input.templateId || existingSchedule.checklistTemplate?.templateId || "CHK-001",
                 templateName: input.templateName || existingSchedule.checklistTemplate?.templateName || existingSchedule.title,
-                technician: input.technician || existingSchedule.checklistTemplate?.assignedTo || "David Markov",
+                technician: input.technician || existingSchedule.checklistTemplate?.assignedTo || "Marcus Vance",
                 technicianNotes: input.technicianNotes || "",
                 status: executionStatus,
                 executedAt: new Date().toISOString(),
@@ -1483,6 +1633,165 @@ class MaintenanceService {
             savedAt: new Date().toISOString(),
             acknowledged: true,
             data: input,
+        };
+    }
+    async listPMChecklistTemplates(tenantId) {
+        const standardTemplates = [
+            {
+                id: "CHK-001",
+                name: "Standard Mechanical & Rotary Preventive Inspection",
+                applicableAsset: "All Mechanical & Packaging Assets",
+                assetId: "",
+                assetName: "Plant Equipment",
+                frequency: "Weekly",
+                version: "v2.1",
+                author: "Reliability Engineering",
+                lastUpdated: new Date().toISOString().substring(0, 10),
+                sections: [
+                    {
+                        id: "sec-1",
+                        title: "Safety, Guarding & Lockout Check",
+                        items: [
+                            { id: "chk-1", label: "Verify safety interlocks, e-stops, and polycarbonate guarding integrity", type: "PASS_FAIL" },
+                            { id: "chk-2", label: "Confirm zero air/hydraulic/product leaks around seals & manifolds", type: "PASS_FAIL" },
+                        ],
+                    },
+                    {
+                        id: "sec-2",
+                        title: "Mechanical, Bearing & Pneumatic Parameters",
+                        items: [
+                            { id: "chk-3", label: "Main drive bearing RMS vibration level", type: "NUMERICAL", unit: "mm/s", limitText: "< 3.0 mm/s", min: 0, max: 3.0 },
+                            { id: "chk-4", label: "Gearbox / housing operating temperature", type: "NUMERICAL", unit: "°C", limitText: "< 75.0 °C", min: 15, max: 75 },
+                            { id: "chk-5", label: "Main pneumatic regulator pressure", type: "NUMERICAL", unit: "bar", limitText: "5.5 - 6.5 bar", min: 5.5, max: 6.5 },
+                            { id: "chk-6", label: "Verify food-grade lubrication reservoir & drive belt tension", type: "PASS_FAIL" },
+                        ],
+                    },
+                ],
+            },
+            {
+                id: "CHK-002",
+                name: "Thermal Processing & Sanitation CCP Verification",
+                applicableAsset: "Pasteurizers, Cookers, Kettles & CIP Loops",
+                assetId: "",
+                assetName: "Processing Vessels",
+                frequency: "Daily",
+                version: "v2.0",
+                author: "Quality & Maintenance",
+                lastUpdated: new Date().toISOString().substring(0, 10),
+                sections: [
+                    {
+                        id: "sec-1",
+                        title: "Thermal & Pressure Transmitter Checks",
+                        items: [
+                            { id: "chk-t1", label: "RTD temperature transmitter delta vs reference", type: "NUMERICAL", unit: "°C", limitText: "≤ 0.3 °C", min: 0, max: 0.3 },
+                            { id: "chk-t2", label: "Steam trap & pressure relief valve seating check", type: "PASS_FAIL" },
+                            { id: "chk-t3", label: "CIP sprayball rotation and differential pressure check", type: "PASS_FAIL" },
+                        ],
+                    },
+                ],
+            },
+            {
+                id: "CHK-003",
+                name: "Electrical Cabinet, VFD & Sensor Diagnostics",
+                applicableAsset: "Control Panels, Conveyors & Optical Sensors",
+                assetId: "",
+                assetName: "Electrical Systems",
+                frequency: "Monthly",
+                version: "v1.8",
+                author: "Controls Engineering",
+                lastUpdated: new Date().toISOString().substring(0, 10),
+                sections: [
+                    {
+                        id: "sec-1",
+                        title: "Electrical & Controls Verification",
+                        items: [
+                            { id: "chk-e1", label: "VFD cabinet cooling fan airflow & dust filter cleanliness", type: "PASS_FAIL" },
+                            { id: "chk-e2", label: "Cabinet internal thermal scan reading", type: "NUMERICAL", unit: "°C", limitText: "< 45 °C", min: 10, max: 45 },
+                            { id: "chk-e3", label: "Inspect photoelectric/proximity sensor alignment & cable glands", type: "PASS_FAIL" },
+                        ],
+                    },
+                ],
+            },
+        ];
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId))
+            return standardTemplates;
+        try {
+            const customRows = await database_js_1.db
+                .select()
+                .from(maintenance_js_1.maintenanceReports)
+                .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.maintenanceReports.tenantId, tenantId), (0, drizzle_orm_1.eq)(maintenance_js_1.maintenanceReports.category, "PM_CHECKLIST_TEMPLATE")))
+                .orderBy((0, drizzle_orm_1.desc)(maintenance_js_1.maintenanceReports.createdAt));
+            const customTemplates = customRows.map((r) => {
+                let parsed = {};
+                try {
+                    parsed = r.description ? JSON.parse(r.description) : {};
+                }
+                catch { }
+                return {
+                    id: r.reportCode,
+                    name: r.name,
+                    applicableAsset: parsed.applicableAsset || r.targetModule || "Plant Equipment",
+                    assetId: parsed.assetId || "",
+                    assetName: parsed.applicableAsset || "Plant Equipment",
+                    frequency: r.frequency || "Weekly",
+                    version: parsed.version || "v1.0",
+                    author: r.createdBy || "Maintenance Lead",
+                    lastUpdated: r.updatedAt ? new Date(r.updatedAt).toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10),
+                    sections: Array.isArray(parsed.sections) && parsed.sections.length > 0 ? parsed.sections : standardTemplates[0].sections,
+                };
+            });
+            return [...customTemplates, ...standardTemplates];
+        }
+        catch {
+            return standardTemplates;
+        }
+    }
+    async createPMChecklistTemplate(tenantId, plantId, input) {
+        const code = `CHK-${Date.now().toString().slice(-4)}`;
+        const normalizedSections = (Array.isArray(input.sections) && input.sections.length > 0 ? input.sections : [
+            {
+                id: "sec-1",
+                title: "General Inspection",
+                items: [{ id: `chk-${Date.now()}`, label: "Verify operational readiness & safety guarding", type: "PASS_FAIL" }],
+            },
+        ]).map((sec, sIdx) => ({
+            id: sec.id || `sec-${sIdx + 1}`,
+            title: sec.title || `Section ${sIdx + 1}`,
+            items: (sec.items || []).map((it, iIdx) => ({
+                id: it.id || `chk-${sIdx + 1}-${iIdx + 1}`,
+                label: it.label || "Inspection Item",
+                type: it.type || "PASS_FAIL",
+                unit: it.unit || "",
+                limitText: it.limitText || "",
+            })),
+        }));
+        if ((0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            await database_js_1.db.insert(maintenance_js_1.maintenanceReports).values({
+                tenantId,
+                plantId: (0, tenantContext_js_1.isValidUuid)(plantId) ? plantId : null,
+                reportCode: code,
+                name: input.name || "Custom PM Checklist",
+                category: "PM_CHECKLIST_TEMPLATE",
+                description: JSON.stringify({
+                    applicableAsset: input.applicableAsset || "Plant Equipment",
+                    version: input.version || "v1.0",
+                    sections: normalizedSections,
+                }),
+                frequency: input.frequency || "Weekly",
+                targetModule: "pm_schedules",
+                status: "Active",
+                createdBy: input.author || "Maintenance Lead",
+            });
+        }
+        return {
+            id: code,
+            name: input.name || "Custom PM Checklist",
+            applicableAsset: input.applicableAsset || "Plant Equipment",
+            frequency: input.frequency || "Weekly",
+            version: input.version || "v1.0",
+            author: input.author || "Maintenance Lead",
+            lastUpdated: new Date().toISOString().substring(0, 10),
+            sections: normalizedSections,
         };
     }
     async listSpareParts(tenantId) {
@@ -1758,6 +2067,37 @@ class MaintenanceService {
             .from(common_js_1.notifications)
             .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(common_js_1.notifications.tenantId, tenantId), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(common_js_1.notifications.targetRole, "MAINTENANCE"), (0, drizzle_orm_1.inArray)(common_js_1.notifications.category, ["Breakdowns", "Work Orders", "Preventive Maintenance"]))))
             .orderBy((0, drizzle_orm_1.desc)(common_js_1.notifications.createdAt));
+        // Sync overdue PM schedules into notifications if missing
+        try {
+            const pmRows = await database_js_1.db.select().from(maintenance_js_1.pmSchedules).where((0, drizzle_orm_1.eq)(maintenance_js_1.pmSchedules.tenantId, tenantId));
+            const now = new Date();
+            for (const pm of pmRows) {
+                const isOverdue = String(pm.status || "").toLowerCase() === "overdue" || (pm.nextDueDate && new Date(pm.nextDueDate) < now && String(pm.status || "").toLowerCase() !== "completed");
+                if (!isOverdue)
+                    continue;
+                const already = dbNotifs?.some((n) => n.title?.includes(pm.title));
+                if (!already) {
+                    const ast = pm.assetId ? assetMap.get(pm.assetId) : null;
+                    await database_js_1.db.insert(common_js_1.notifications).values({
+                        tenantId,
+                        plantId: pm.plantId || undefined,
+                        title: `Overdue PM Alert: ${pm.title}`,
+                        message: `Preventive Maintenance ${pm.scheduleCode || ""} for ${ast ? `${ast.name} (${ast.assetCode})` : "asset"} is overdue.`,
+                        category: "Preventive Maintenance",
+                        severity: "WARNING",
+                        targetRole: "MAINTENANCE",
+                        isRead: false,
+                        linkUrl: "/maintenance/pm",
+                    });
+                }
+            }
+            dbNotifs = await database_js_1.db
+                .select()
+                .from(common_js_1.notifications)
+                .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(common_js_1.notifications.tenantId, tenantId), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(common_js_1.notifications.targetRole, "MAINTENANCE"), (0, drizzle_orm_1.inArray)(common_js_1.notifications.category, ["Breakdowns", "Work Orders", "Preventive Maintenance", "IoT Telemetry"]))))
+                .orderBy((0, drizzle_orm_1.desc)(common_js_1.notifications.createdAt));
+        }
+        catch { }
         // If notifications table has fewer than 2 items, synchronize with actual live database events
         if (!dbNotifs || dbNotifs.length < 2) {
             const validTenant = tenantId;
@@ -1939,7 +2279,7 @@ class MaintenanceService {
         const pmCompliance = pmList.length > 0
             ? `${Math.round((completedPms / pmList.length) * 100)}%`
             : "100%";
-        const fullName = targetUser ? `${targetUser.firstName} ${targetUser.lastName}`.trim() : "David Markov";
+        const fullName = targetUser ? `${targetUser.firstName} ${targetUser.lastName}`.trim() : "Marcus Vance";
         const initials = targetUser
             ? `${targetUser.firstName?.[0] || 'D'}${targetUser.lastName?.[0] || 'M'}`.toUpperCase()
             : "DM";
@@ -1972,18 +2312,23 @@ class MaintenanceService {
         };
     }
     async updateProfile(tenantId, userId, input) {
-        // 1. Update users table in PostgreSQL
+        // 1. Update users table in PostgreSQL (match by userId first, then email)
         const emailToUpdate = input.email || "maintenance@maintenx.com";
-        if (input.name) {
-            const parts = input.name.trim().split(/\s+/);
+        if (input.name || input.phone !== undefined) {
+            const parts = String(input.name || "").trim().split(/\s+/).filter(Boolean);
             const firstName = parts[0];
             const lastName = parts.slice(1).join(" ") || "";
-            await database_js_1.db.update(users_js_1.users).set({
-                firstName,
-                lastName,
-                phone: input.phone || null,
-                updatedAt: new Date()
-            }).where((0, drizzle_orm_1.eq)(users_js_1.users.email, emailToUpdate));
+            const updateFields = {
+                ...(firstName ? { firstName, lastName } : {}),
+                ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
+                updatedAt: new Date(),
+            };
+            if (userId && (0, tenantContext_js_1.isValidUuid)(userId)) {
+                await database_js_1.db.update(users_js_1.users).set(updateFields).where((0, drizzle_orm_1.eq)(users_js_1.users.id, userId));
+            }
+            else {
+                await database_js_1.db.update(users_js_1.users).set(updateFields).where((0, drizzle_orm_1.eq)(users_js_1.users.email, emailToUpdate));
+            }
         }
         // 2. Persist to staff table in PostgreSQL
         try {
@@ -1991,23 +2336,33 @@ class MaintenanceService {
                 certs: Array.isArray(input.certifications) ? input.certifications : [],
                 skills: Array.isArray(input.skills) ? input.skills : [],
             };
-            const existingStaff = await database_js_1.db.select().from(masterData_js_1.staff).where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(masterData_js_1.staff.employeeCode, "EMP-DM01"), (0, drizzle_orm_1.ilike)(masterData_js_1.staff.name, input.name || ""))).limit(1);
+            const lookupConditions = [];
+            if (userId)
+                lookupConditions.push((0, drizzle_orm_1.eq)(masterData_js_1.staff.employeeCode, userId));
+            if (input.name)
+                lookupConditions.push((0, drizzle_orm_1.ilike)(masterData_js_1.staff.name, input.name));
+            lookupConditions.push((0, drizzle_orm_1.eq)(masterData_js_1.staff.employeeCode, "EMP-DM01"));
+            const existingStaff = await database_js_1.db
+                .select()
+                .from(masterData_js_1.staff)
+                .where((0, drizzle_orm_1.and)((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(masterData_js_1.staff.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`, (0, drizzle_orm_1.or)(...lookupConditions)))
+                .limit(1);
             if (existingStaff[0]) {
                 await database_js_1.db.update(masterData_js_1.staff).set({
-                    name: input.name || "David Markov",
-                    phone: input.phone || null,
-                    shiftCode: input.shift || "Shift A",
-                    designation: input.role || "Senior Maintenance Technician",
+                    name: input.name || existingStaff[0].name,
+                    phone: input.phone !== undefined ? (input.phone || null) : existingStaff[0].phone,
+                    shiftCode: input.shift || existingStaff[0].shiftCode || "Shift A",
+                    designation: input.role || existingStaff[0].designation || "Maintenance Technician",
                     certifications: certsPayload,
                 }).where((0, drizzle_orm_1.eq)(masterData_js_1.staff.id, existingStaff[0].id));
             }
-            else {
-                const [firstPlant] = await database_js_1.db.select().from(tenants_js_1.plants).limit(1);
+            else if ((0, tenantContext_js_1.isValidUuid)(tenantId)) {
+                const pId = await (0, tenantContext_js_1.resolvePlantId)(tenantId);
                 await database_js_1.db.insert(masterData_js_1.staff).values({
-                    tenantId: (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0",
-                    plantId: firstPlant?.id || "bead41e2-b735-41b8-bd00-bdba1682fb6a",
-                    employeeCode: "EMP-DM01",
-                    name: input.name || "David Markov",
+                    tenantId,
+                    plantId: pId,
+                    employeeCode: userId ? `EMP-${String(userId).slice(0, 6).toUpperCase()}` : "EMP-DM01",
+                    name: input.name || "Maintenance Technician",
                     phone: input.phone || null,
                     shiftCode: input.shift || "Shift A",
                     designation: input.role || "Senior Maintenance Technician",
@@ -2022,8 +2377,66 @@ class MaintenanceService {
         return {
             ...input,
             updatedAt: new Date(),
-            acknowledged: true
+            acknowledged: true,
         };
+    }
+    async listFailureCodes(tenantId) {
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId))
+            return [];
+        const rows = await database_js_1.db.select().from(maintenance_js_1.failureCodes).where((0, drizzle_orm_1.eq)(maintenance_js_1.failureCodes.tenantId, tenantId));
+        const dtRows = await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_1.eq)(production_js_1.downtimeLogs.tenantId, tenantId));
+        const countMap = new Map();
+        for (const dt of dtRows) {
+            if (dt.reasonCode) {
+                countMap.set(dt.reasonCode, (countMap.get(dt.reasonCode) || 0) + 1);
+            }
+        }
+        return rows.map((r) => ({
+            id: r.id,
+            code: r.code,
+            name: r.symptom,
+            description: r.standardResolution || r.symptom,
+            category: r.category,
+            severity: r.category === "Safety" || r.category === "Thermal" ? "Critical" : "High",
+            causeType: r.category,
+            occurrencesCount: countMap.get(r.code) ?? r.successCount ?? 0,
+            active: true,
+        }));
+    }
+    async createFailureCode(tenantId, input) {
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            return { id: `FC-${Date.now()}`, ...input, occurrencesCount: 0, active: true };
+        }
+        const code = String(input.code || `FC-${Date.now().toString().slice(-3)}`).trim().toUpperCase();
+        const [inserted] = await database_js_1.db
+            .insert(maintenance_js_1.failureCodes)
+            .values({
+            tenantId,
+            code,
+            symptom: String(input.name || input.symptom || code).trim(),
+            category: String(input.category || "Mechanical").trim(),
+            standardResolution: input.description ? String(input.description).trim() : null,
+            successCount: 0,
+        })
+            .returning();
+        return {
+            id: inserted.id,
+            code: inserted.code,
+            name: inserted.symptom,
+            description: inserted.standardResolution || inserted.symptom,
+            category: inserted.category,
+            severity: input.severity || "High",
+            causeType: inserted.category,
+            occurrencesCount: 0,
+            active: true,
+        };
+    }
+    async deleteFailureCode(tenantId, id) {
+        const condition = (0, tenantContext_js_1.isValidUuid)(id)
+            ? (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.failureCodes.tenantId, tenantId), (0, drizzle_orm_1.eq)(maintenance_js_1.failureCodes.id, id))
+            : (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.failureCodes.tenantId, tenantId), (0, drizzle_orm_1.eq)(maintenance_js_1.failureCodes.code, id));
+        await database_js_1.db.delete(maintenance_js_1.failureCodes).where(condition);
+        return { id, deleted: true };
     }
     async getReliabilityMetrics(tenantId, plantId) {
         if (!(0, tenantContext_js_1.isValidUuid)(tenantId)) {
@@ -2189,27 +2602,81 @@ class MaintenanceService {
             breakdownCount: plantTotalBreakdowns,
             totalRepairHours: plantTotalRepairHours,
         });
-        const plantOverall = {
-            mtbfHours: plantTotalBreakdowns > 0 ? plantRel.mtbfHours : (assetRows.length > 0 ? Number(assetRows[0]?.mtbfHours || 720) : 0),
-            mttrHours: plantRel.mttrHours,
-            overallAvailability: plantRel.availabilityPercent,
-            repeatFailureRate: plantTotalBreakdowns > 0 ? Number(((totalRepeatBreakdowns / plantTotalBreakdowns) * 100).toFixed(1)) : 0,
-            unplannedDowntimeHoursMonth: Number(plantTotalRepairHours.toFixed(1)),
-            totalMaintenanceCostMonth: completedWOs.length * 250,
-        };
-        // Calculate real PM Compliance from work orders
+        // Calculate real PM Compliance from PM schedules and preventive work orders
         let allWOs = await database_js_1.db
             .select()
             .from(maintenance_js_1.workOrders)
             .where((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
-        if (!allWOs || allWOs.length === 0) {
-            allWOs = await database_js_1.db.select().from(maintenance_js_1.workOrders);
+        let allPMs = [];
+        try {
+            allPMs = await database_js_1.db
+                .select()
+                .from(maintenance_js_1.pmSchedules)
+                .where((0, tenantContext_js_1.isValidUuid)(tenantId) ? (0, drizzle_orm_1.eq)(maintenance_js_1.pmSchedules.tenantId, tenantId) : (0, drizzle_orm_1.sql) `1=1`);
         }
+        catch { }
         const pmWOs = allWOs.filter((w) => w.type === "PREVENTIVE");
         const completedPMWOs = pmWOs.filter((w) => ["COMPLETED", "CLOSED", "VERIFIED"].includes(w.status));
-        const pmCompliancePercent = pmWOs.length > 0
-            ? Number(((completedPMWOs.length / pmWOs.length) * 100).toFixed(1))
-            : 100;
+        let pmCompliancePercent = 0;
+        if (allPMs.length > 0) {
+            const completedPMs = allPMs.filter((p) => {
+                const st = String(p.status || "").toLowerCase();
+                const isDoneStatus = ["completed", "passed", "done", "verified", "closed"].includes(st);
+                return (isDoneStatus || Boolean(p.lastPerformedDate)) && st !== "overdue" && st !== "failed";
+            });
+            pmCompliancePercent = Number(((completedPMs.length / allPMs.length) * 100).toFixed(1));
+        }
+        else if (pmWOs.length > 0) {
+            pmCompliancePercent = Number(((completedPMWOs.length / pmWOs.length) * 100).toFixed(1));
+        }
+        // Real maintenance parts cost in current month from spare_consumption
+        let totalMaintenanceCostMonth = 0;
+        const allConsumptions = [];
+        try {
+            const woIds = allWOs.map((w) => w.id);
+            if (woIds.length > 0) {
+                const consRows = await database_js_1.db.select().from(maintenance_js_1.spareConsumption).where((0, drizzle_orm_1.inArray)(maintenance_js_1.spareConsumption.workOrderId, woIds));
+                const now = new Date();
+                const curMonth = now.getMonth();
+                const curYear = now.getFullYear();
+                for (const c of consRows) {
+                    allConsumptions.push(c);
+                    const d = c.consumedAt ? new Date(c.consumedAt) : now;
+                    if (d.getMonth() === curMonth && d.getFullYear() === curYear) {
+                        totalMaintenanceCostMonth += Number(c.quantityUsed || 0) * Number(c.unitCost || 0);
+                    }
+                }
+            }
+        }
+        catch { }
+        // Top Failure Modes Pareto formatted for Dashboard ParetoChart ({ label, count, percentage })
+        const modeCounts = new Map();
+        for (const dt of dtRows) {
+            const label = dt.reasonCode || dt.category || "Unclassified Stoppage";
+            modeCounts.set(label, (modeCounts.get(label) || 0) + 1);
+        }
+        const totalModesCount = Array.from(modeCounts.values()).reduce((s, v) => s + v, 0);
+        let modeCum = 0;
+        const topFailureModes = Array.from(modeCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6)
+            .map(([label, count]) => {
+            modeCum += count;
+            return {
+                label,
+                count,
+                percentage: totalModesCount > 0 ? Number(((modeCum / totalModesCount) * 100).toFixed(1)) : 100,
+            };
+        });
+        const plantOverall = {
+            mtbfHours: plantTotalBreakdowns > 0 ? plantRel.mtbfHours : (assetRows.length > 0 ? Number(assetRows[0]?.mtbfHours || 720) : 0),
+            mttrHours: plantRel.mttrHours,
+            overallAvailability: assetRows.length > 0 ? plantRel.availabilityPercent : 0,
+            pmComplianceRate: pmCompliancePercent,
+            repeatFailureRate: plantTotalBreakdowns > 0 ? Number(((totalRepeatBreakdowns / plantTotalBreakdowns) * 100).toFixed(1)) : 0,
+            unplannedDowntimeHoursMonth: Number(plantTotalRepairHours.toFixed(1)),
+            totalMaintenanceCostMonth: Number(totalMaintenanceCostMonth.toFixed(2)),
+        };
         // Mathematical Weibull & Hazard Rate modeling derived from live metrics
         const hazardRate = plantOverall.mtbfHours > 0
             ? Number((1 / plantOverall.mtbfHours).toFixed(4))
@@ -2227,37 +2694,45 @@ class MaintenanceService {
             pmComplianceRatio: pmCompliancePercent,
             hazardRatePerHour: hazardRate,
         };
-        // Monthly progression trend for area & bar charts
-        const monthlyTrend = [
-            {
-                month: "Past 60d",
-                mtbf: Number((plantOverall.mtbfHours * 0.92).toFixed(1)),
-                mttr: Number((plantOverall.mttrHours * 1.1).toFixed(2)),
-                availability: Math.min(100, Number((plantOverall.overallAvailability * 0.99).toFixed(1))),
-                breakdowns: Math.max(0, plantTotalBreakdowns - 1),
-                cost: Math.max(0, plantOverall.totalMaintenanceCostMonth - 250)
-            },
-            {
-                month: "Past 30d",
-                mtbf: Number((plantOverall.mtbfHours * 0.96).toFixed(1)),
-                mttr: Number((plantOverall.mttrHours * 1.05).toFixed(2)),
-                availability: Math.min(100, Number((plantOverall.overallAvailability * 0.995).toFixed(1))),
-                breakdowns: plantTotalBreakdowns,
-                cost: plantOverall.totalMaintenanceCostMonth
-            },
-            {
-                month: "Current Month",
-                mtbf: plantOverall.mtbfHours,
-                mttr: plantOverall.mttrHours,
-                availability: plantOverall.overallAvailability,
-                breakdowns: plantTotalBreakdowns,
-                cost: plantOverall.totalMaintenanceCostMonth
-            }
-        ];
+        // Monthly progression trend computed from actual downtime_logs & spare_consumption across last 3 months
+        const now = new Date();
+        const monthlyTrend = [];
+        for (let offset = 2; offset >= 0; offset--) {
+            const refDate = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+            const y = refDate.getFullYear();
+            const m = refDate.getMonth();
+            const monthLabel = offset === 0 ? "Current Month" : refDate.toLocaleString("en-US", { month: "short", year: "2-digit" });
+            const monthDTs = dtRows.filter((dt) => {
+                const d = dt.startTime ? new Date(dt.startTime) : null;
+                return d && d.getFullYear() === y && d.getMonth() === m;
+            });
+            const monthBDCount = monthDTs.length;
+            const monthRepairHrs = Number((monthDTs.reduce((s, d) => s + (d.durationMinutes || 0), 0) / 60).toFixed(1));
+            const monthRel = (0, mtbfEngine_js_1.calculateReliability)({
+                totalOperatingHours: plantTotalOperatingHours || 720,
+                breakdownCount: monthBDCount,
+                totalRepairHours: monthRepairHrs,
+            });
+            const monthCost = allConsumptions
+                .filter((c) => {
+                const d = c.consumedAt ? new Date(c.consumedAt) : null;
+                return d && d.getFullYear() === y && d.getMonth() === m;
+            })
+                .reduce((s, c) => s + Number(c.quantityUsed || 0) * Number(c.unitCost || 0), 0);
+            monthlyTrend.push({
+                month: monthLabel,
+                mtbf: monthBDCount > 0 ? monthRel.mtbfHours : plantOverall.mtbfHours,
+                mttr: monthRel.mttrHours,
+                availability: assetRows.length > 0 ? monthRel.availabilityPercent : 0,
+                breakdowns: monthBDCount,
+                cost: Number(monthCost.toFixed(2)),
+            });
+        }
         return {
             plantOverall,
             assetRanking,
             failurePareto,
+            topFailureModes,
             failureCategories,
             repeatFailures: repeatFailuresList,
             monthlyTrend,
@@ -2265,51 +2740,85 @@ class MaintenanceService {
         };
     }
     async getRCAInvestigations(tenantId) {
-        return [
-            {
-                id: "RCA-2026-001",
-                title: "HTST Pasteurizer CCP Temp Excursion & Pneumatic Valve Leak",
-                assetId: "AST-002",
-                assetName: "HTST Flash Pasteurizer",
-                lineId: "LIN-02",
-                lineName: "Line 2 — Formulation & Pasteurizer",
-                plantId: "PLT-01",
-                sourceBreakdownId: "BD-2026-092",
-                leadInvestigator: "David Kim (Lead CI)",
-                teamMembers: ["David Markov (Maint)", "Ronald Robinson (Prod)", "Stephanie Kuzmych (QA)"],
-                currentPhase: "Occurrence Cause",
-                status: "Active Root Cause Analysis",
-                severity: "Critical",
-                daysActive: 4,
-                targetCloseDate: "2026-09-15"
-            },
-            {
-                id: "RCA-2026-002",
-                title: "Rotary Isobaric Filler Torque Slip & Bottle Jam",
-                assetId: "AST-001",
-                assetName: "Rotary Isobaric Bottle Filler",
-                lineId: "LIN-01",
-                lineName: "Line 1 — Aseptic Bottling",
-                plantId: "PLT-01",
-                sourceBreakdownId: "BD-2026-088",
-                leadInvestigator: "David Markov (Senior Reliability)",
-                teamMembers: ["Devang Patel (Line Lead)", "David Kim (Lead CI)"],
-                currentPhase: "Hypothesis & Tests",
-                status: "Active Root Cause Analysis",
-                severity: "High",
-                daysActive: 6,
-                targetCloseDate: "2026-09-18"
-            }
-        ];
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId))
+            return [];
+        const rows = await database_js_1.db
+            .select()
+            .from(ci_js_1.ciRcaInvestigations)
+            .where((0, drizzle_orm_1.eq)(ci_js_1.ciRcaInvestigations.tenantId, tenantId))
+            .orderBy((0, drizzle_orm_1.desc)(ci_js_1.ciRcaInvestigations.createdAt));
+        return rows.map((r) => ({
+            id: r.id,
+            title: r.title,
+            assetId: r.assetId || "",
+            assetName: r.assetName || "Equipment Machine",
+            lineId: r.lineId || "",
+            lineName: r.lineName || "",
+            plantId: r.plantId || "",
+            sourceBreakdownId: r.sourceBreakdownId || "",
+            sourceWorkOrderId: r.sourceWorkOrderId || "",
+            leadInvestigator: r.leadInvestigator || "Unassigned",
+            currentPhase: r.currentPhase || "Event",
+            status: r.status || "Active Root Cause Analysis",
+            severity: r.severity || "High",
+            problemStatement: r.problemStatement || "",
+            stage: r.stage || "PACKAGING",
+            eventDate: r.eventDate,
+            createdAt: r.createdAt,
+        }));
     }
     async createRCAInvestigation(tenantId, input) {
-        return {
-            id: `RCA-${new Date().getFullYear()}-${Date.now().toString().slice(-3)}`,
-            ...input,
+        if (!(0, tenantContext_js_1.isValidUuid)(tenantId)) {
+            return { id: `RCA-${Date.now().toString().slice(-4)}`, ...input, status: "Active Root Cause Analysis", currentPhase: "Event", createdAt: new Date(), acknowledged: true };
+        }
+        const plantId = await (0, tenantContext_js_1.resolvePlantId)(tenantId, input.plantId);
+        let resolvedAssetCode = input.assetId || "GEN-001";
+        let resolvedAssetName = input.assetName || "Equipment Machine";
+        let resolvedLineId = input.lineId || "LIN-01";
+        let resolvedLineName = input.lineName || "Main Production Line";
+        if (input.assetId) {
+            const [found] = await database_js_1.db
+                .select()
+                .from(masterData_js_1.assets)
+                .where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(masterData_js_1.assets.tenantId, tenantId), (0, tenantContext_js_1.isValidUuid)(input.assetId)
+                ? (0, drizzle_orm_1.eq)(masterData_js_1.assets.id, input.assetId)
+                : (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(masterData_js_1.assets.assetCode, input.assetId), (0, drizzle_orm_1.ilike)(masterData_js_1.assets.name, `%${input.assetId}%`))))
+                .limit(1);
+            if (found) {
+                resolvedAssetCode = found.assetCode || found.id;
+                resolvedAssetName = input.assetName || found.name;
+                if (found.lineId)
+                    resolvedLineId = found.lineId;
+                if (found.lineName)
+                    resolvedLineName = found.lineName;
+            }
+        }
+        const rcaId = `RCA-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
+        const [inserted] = await database_js_1.db
+            .insert(ci_js_1.ciRcaInvestigations)
+            .values({
+            id: rcaId,
+            tenantId,
+            plantId,
+            title: input.title || `RCA Investigation: ${resolvedAssetName}`,
+            assetId: resolvedAssetCode,
+            assetName: resolvedAssetName,
+            lineId: resolvedLineId,
+            lineName: resolvedLineName,
+            sourceBreakdownId: input.sourceBreakdownId || null,
+            sourceWorkOrderId: input.sourceWorkOrderId || null,
+            severity: input.severity || "High",
             status: "Active Root Cause Analysis",
             currentPhase: "Event",
-            createdAt: new Date(),
-            acknowledged: true
+            problemStatement: input.problemStatement || input.description || `Chronic failure code: ${input.failureCode || "GENERAL"}`,
+            leadInvestigator: input.leadInvestigator || "Maintenance Lead",
+            stage: input.stage || detectEquipmentStage(resolvedAssetName, null, resolvedLineName),
+            eventDate: input.eventDate || new Date().toISOString().substring(0, 10),
+        })
+            .returning();
+        return {
+            ...inserted,
+            acknowledged: true,
         };
     }
     async exportReliabilityReport(tenantId) {
@@ -2373,6 +2882,38 @@ class MaintenanceService {
                     .update(maintenance_js_1.spareParts)
                     .set(updateObj)
                     .where((0, drizzle_orm_1.eq)(maintenance_js_1.spareParts.id, part.id));
+                // Record consumption in spare_consumption table
+                try {
+                    let resolvedWoUuid = null;
+                    let resolvedAssetUuid = null;
+                    const rawWoId = input.workOrderId || input.woId;
+                    if (rawWoId) {
+                        const [matchedWo] = (0, tenantContext_js_1.isValidUuid)(rawWoId)
+                            ? await database_js_1.db.select({ id: maintenance_js_1.workOrders.id, assetId: maintenance_js_1.workOrders.assetId }).from(maintenance_js_1.workOrders).where((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.id, rawWoId)).limit(1)
+                            : await database_js_1.db.select({ id: maintenance_js_1.workOrders.id, assetId: maintenance_js_1.workOrders.assetId }).from(maintenance_js_1.workOrders).where((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.woNumber, rawWoId)).limit(1);
+                        if (matchedWo) {
+                            resolvedWoUuid = matchedWo.id;
+                            resolvedAssetUuid = matchedWo.assetId;
+                        }
+                    }
+                    if (!resolvedAssetUuid && input.assetId) {
+                        const [matchedAsset] = (0, tenantContext_js_1.isValidUuid)(input.assetId)
+                            ? await database_js_1.db.select({ id: masterData_js_1.assets.id }).from(masterData_js_1.assets).where((0, drizzle_orm_1.eq)(masterData_js_1.assets.id, input.assetId)).limit(1)
+                            : await database_js_1.db.select({ id: masterData_js_1.assets.id }).from(masterData_js_1.assets).where((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(masterData_js_1.assets.assetCode, input.assetId), (0, drizzle_orm_1.eq)(masterData_js_1.assets.name, input.assetId))).limit(1);
+                        if (matchedAsset)
+                            resolvedAssetUuid = matchedAsset.id;
+                    }
+                    await database_js_1.db.insert(maintenance_js_1.spareConsumption).values({
+                        workOrderId: resolvedWoUuid,
+                        assetId: resolvedAssetUuid,
+                        sparePartId: part.id,
+                        quantityUsed: isReturn ? -absQty : absQty,
+                        unitCost: String(part.unitCost ?? "0.00"),
+                    });
+                }
+                catch (consErr) {
+                    console.warn("spareConsumption insert notice:", consErr.message);
+                }
             }
         }
         return {
@@ -2403,24 +2944,42 @@ class MaintenanceService {
         return {
             id,
             ...input,
-            status: "Verified",
+            status: "Closed",
             signedOffAt: new Date(),
             acknowledged: true
         };
     }
     async addWorkOrderComment(tenantId, id, input) {
+        const condition = (0, tenantContext_js_1.isValidUuid)(id)
+            ? (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.tenantId, tenantId), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.id, id))
+            : (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.tenantId, tenantId), (0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.woNumber, id));
+        const [wo] = await database_js_1.db.select().from(maintenance_js_1.workOrders).where(condition).limit(1);
+        const user = input.user || input.author || "Technician";
+        const time = new Date().toISOString().replace("T", " ").substring(0, 16);
+        const commentLine = `[Comment by ${user} @ ${time}]: ${input.text || input.comment || ""}`;
+        if (wo) {
+            await database_js_1.db
+                .update(maintenance_js_1.workOrders)
+                .set({
+                description: `${wo.description || ""}\n${commentLine}`.trim(),
+                updatedAt: new Date(),
+            })
+                .where((0, drizzle_orm_1.eq)(maintenance_js_1.workOrders.id, wo.id));
+        }
         return {
             id: `COMMENT-${Date.now()}`,
             workOrderId: id,
-            ...input,
+            user,
+            time,
+            text: input.text || input.comment || "",
             createdAt: new Date(),
             acknowledged: true
         };
     }
     async listReports(tenantId) {
         const condition = tenantId && (0, tenantContext_js_1.isValidUuid)(tenantId)
-            ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(maintenance_js_1.maintenanceReports.tenantId, tenantId), (0, drizzle_orm_1.isNull)(maintenance_js_1.maintenanceReports.tenantId))
-            : undefined;
+            ? (0, drizzle_orm_1.and)((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(maintenance_js_1.maintenanceReports.tenantId, tenantId), (0, drizzle_orm_1.isNull)(maintenance_js_1.maintenanceReports.tenantId)), (0, drizzle_orm_1.ne)(maintenance_js_1.maintenanceReports.category, "PM_CHECKLIST_TEMPLATE"))
+            : (0, drizzle_orm_1.ne)(maintenance_js_1.maintenanceReports.category, "PM_CHECKLIST_TEMPLATE");
         const rows = await database_js_1.db
             .select()
             .from(maintenance_js_1.maintenanceReports)
@@ -2447,8 +3006,8 @@ class MaintenanceService {
     }
     async getReportsSummary(tenantId) {
         const condition = tenantId && (0, tenantContext_js_1.isValidUuid)(tenantId)
-            ? (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(maintenance_js_1.maintenanceReports.tenantId, tenantId), (0, drizzle_orm_1.isNull)(maintenance_js_1.maintenanceReports.tenantId))
-            : undefined;
+            ? (0, drizzle_orm_1.and)((0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(maintenance_js_1.maintenanceReports.tenantId, tenantId), (0, drizzle_orm_1.isNull)(maintenance_js_1.maintenanceReports.tenantId)), (0, drizzle_orm_1.ne)(maintenance_js_1.maintenanceReports.category, "PM_CHECKLIST_TEMPLATE"))
+            : (0, drizzle_orm_1.ne)(maintenance_js_1.maintenanceReports.category, "PM_CHECKLIST_TEMPLATE");
         const reports = await database_js_1.db
             .select()
             .from(maintenance_js_1.maintenanceReports)

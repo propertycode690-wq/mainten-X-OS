@@ -81,8 +81,9 @@ export class WarehouseController {
   }
 
   async scanBarcode(request: FastifyRequest, reply: FastifyReply) {
-    const barcode = (request.body as any)?.barcode || "";
-    const data = await warehouseService.scanBarcode(request.user.tenantId, barcode);
+    const body = (request.body as any) || {};
+    const barcode = body.barcode || "";
+    const data = await warehouseService.scanBarcode(request.user.tenantId, barcode, body);
     return reply.send(formatSuccess(data, "Barcode scanned & validated"));
   }
 
@@ -217,8 +218,8 @@ export class WarehouseController {
   }
 
   async recordStockMovementTask(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.recordStockMovementTask(request.user.tenantId, request.body || {});
-    return reply.status(201).send(formatSuccess(data, `Stock movement ${data.id} logged cleanly`));
+    const data: any = await warehouseService.recordStockMovementTask(request.user.tenantId, request.body || {});
+    return reply.status(201).send(formatSuccess(data, `Stock movement ${data.id || data.transactionId || "MOV"} logged cleanly`));
   }
 
   async createTransfer(request: FastifyRequest, reply: FastifyReply) {
@@ -369,7 +370,8 @@ export class WarehouseController {
   }
 
   async simulateRecall(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.simulateRecall(request.user.tenantId, request.body || {}, (request.user as any)?.id);
+    const userId = (request.user as any)?.userId || (request.user as any)?.id;
+    const data = await warehouseService.simulateRecall(request.user.tenantId, request.body || {}, userId);
     return reply.send(formatSuccess(data, data.message));
   }
 
@@ -537,6 +539,11 @@ export class WarehouseController {
     return reply.send(formatSuccess(data));
   }
 
+  async createPalletContainer(request: FastifyRequest<{ Body?: any }>, reply: FastifyReply) {
+    const data = await warehouseService.createPalletContainer(request.user.tenantId, request.body || {});
+    return reply.code(201).send(formatSuccess(data, data.message));
+  }
+
   async loadPalletContainer(request: FastifyRequest<{ Params?: { id?: string }; Body?: any }>, reply: FastifyReply) {
     const id = request.params?.id || (request.body as any)?.id || "";
     const body = { ...(request.body || {}), id: id || (request.body as any)?.id };
@@ -610,7 +617,8 @@ export class WarehouseController {
   // ==========================================
 
   async getWarehouseProfile(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.getWarehouseProfile(request.user.tenantId, (request.user as any)?.id);
+    const userId = (request.user as any)?.userId || (request.user as any)?.id;
+    const data = await warehouseService.getWarehouseProfile(request.user.tenantId, userId);
     return reply.send(formatSuccess(data));
   }
 

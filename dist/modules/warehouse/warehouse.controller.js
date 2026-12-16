@@ -177,7 +177,7 @@ class WarehouseController {
     }
     async recordStockMovementTask(request, reply) {
         const data = await warehouse_service_js_1.warehouseService.recordStockMovementTask(request.user.tenantId, request.body || {});
-        return reply.status(201).send((0, responseFormatter_js_1.formatSuccess)(data, `Stock movement ${data.id} logged cleanly`));
+        return reply.status(201).send((0, responseFormatter_js_1.formatSuccess)(data, `Stock movement ${data.id || data.transactionId || "MOV"} logged cleanly`));
     }
     async createTransfer(request, reply) {
         const data = await warehouse_service_js_1.warehouseService.createTransfer(request.user.tenantId, request.body || {});
@@ -298,7 +298,8 @@ class WarehouseController {
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, `Batch deleted from database`));
     }
     async simulateRecall(request, reply) {
-        const data = await warehouse_service_js_1.warehouseService.simulateRecall(request.user.tenantId, request.body || {}, request.user?.id);
+        const userId = request.user?.userId || request.user?.id;
+        const data = await warehouse_service_js_1.warehouseService.simulateRecall(request.user.tenantId, request.body || {}, userId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, data.message));
     }
     // ==========================================
@@ -492,7 +493,8 @@ class WarehouseController {
     // WAREHOUSE OPERATOR PROFILE CONTROLLERS
     // ==========================================
     async getWarehouseProfile(request, reply) {
-        const data = await warehouse_service_js_1.warehouseService.getWarehouseProfile(request.user.tenantId, request.user?.id);
+        const userId = request.user?.userId || request.user?.id;
+        const data = await warehouse_service_js_1.warehouseService.getWarehouseProfile(request.user.tenantId, userId);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
     }
     async toggleWarehouseCertification(request, reply) {

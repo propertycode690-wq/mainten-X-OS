@@ -8,17 +8,18 @@ const production_js_1 = require("../../db/schema/production.js");
 const plantManager_js_1 = require("../../db/schema/plantManager.js");
 const ci_js_1 = require("../../db/schema/ci.js");
 const users_js_1 = require("../../db/schema/users.js");
+const drizzle_orm_1 = require("drizzle-orm");
 const common_js_1 = require("../../db/schema/common.js");
 const oeeEngine_js_1 = require("../../shared/engines/oeeEngine.js");
 const tenantContext_js_1 = require("../../shared/utils/tenantContext.js");
 const AppError_js_1 = require("../../shared/errors/AppError.js");
-const drizzle_orm_1 = require("drizzle-orm");
+const drizzle_orm_2 = require("drizzle-orm");
 let inMemoryExecutivePlants = [
     {
         id: "6869789b-32d4-4911-bf29-74a9e338f14a",
         name: "Plant 1 - Meat Processing & Smokehouse Facility",
         plant: "Plant 1 - Meat Processing & Smokehouse Facility",
-        location: "Oshawa, ON, Canada",
+        location: "Demo City, ON, Canada",
         linesCount: 3,
         attainment: 88.4,
         status: "OPTIMAL",
@@ -110,14 +111,14 @@ class ExecutiveService {
     async ensureExecutiveDataSeeded(tenantId, plantId) {
         try {
             let resolvedTenantId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
-            let [t] = await database_js_1.db.select().from(tenants_js_1.tenants).where((0, drizzle_orm_1.eq)(tenants_js_1.tenants.id, resolvedTenantId)).limit(1);
+            let [t] = await database_js_1.db.select().from(tenants_js_1.tenants).where((0, drizzle_orm_2.eq)(tenants_js_1.tenants.id, resolvedTenantId)).limit(1);
             if (!t) {
                 const [firstT] = await database_js_1.db.select().from(tenants_js_1.tenants).limit(1);
                 if (firstT)
                     resolvedTenantId = firstT.id;
             }
             // 1. Ensure Plants exist
-            let plantRows = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_1.eq)(tenants_js_1.plants.tenantId, resolvedTenantId));
+            let plantRows = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_2.eq)(tenants_js_1.plants.tenantId, resolvedTenantId));
             if (plantRows.length === 0) {
                 const [meatPlant] = await database_js_1.db
                     .insert(tenants_js_1.plants)
@@ -125,7 +126,7 @@ class ExecutiveService {
                     tenantId: resolvedTenantId,
                     code: "PLT-MEAT-01",
                     name: "Plant 1 - Meat Processing & Smokehouse Facility",
-                    city: "Oshawa",
+                    city: "Demo City",
                     state: "Ontario",
                     country: "Canada",
                     timezone: "America/Toronto",
@@ -136,7 +137,7 @@ class ExecutiveService {
             }
             const primaryPlant = plantRows[0];
             // 2. Ensure Work Centers exist for Processing & Packaging
-            const existingWc = await database_js_1.db.select().from(masterData_js_1.workCenters).where((0, drizzle_orm_1.eq)(masterData_js_1.workCenters.tenantId, resolvedTenantId));
+            const existingWc = await database_js_1.db.select().from(masterData_js_1.workCenters).where((0, drizzle_orm_2.eq)(masterData_js_1.workCenters.tenantId, resolvedTenantId));
             let procWc = existingWc.find(w => w.category === "PROCESSING");
             let packWc = existingWc.find(w => w.category === "PACKAGING");
             if (!procWc) {
@@ -170,7 +171,7 @@ class ExecutiveService {
                     .returning();
             }
             // 3. Ensure Production Lines exist
-            const existingLines = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_1.eq)(masterData_js_1.productionLines.tenantId, resolvedTenantId));
+            const existingLines = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_2.eq)(masterData_js_1.productionLines.tenantId, resolvedTenantId));
             if (existingLines.length < 3) {
                 await database_js_1.db.insert(masterData_js_1.productionLines).values([
                     {
@@ -209,17 +210,17 @@ class ExecutiveService {
                 ]);
             }
             // 4. Ensure SKUs exist
-            let [sku] = await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_1.eq)(masterData_js_1.skus.tenantId, resolvedTenantId)).limit(1);
+            let [sku] = await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_2.eq)(masterData_js_1.skus.tenantId, resolvedTenantId)).limit(1);
             if (!sku) {
                 [sku] = await database_js_1.db.select().from(masterData_js_1.skus).limit(1);
             }
             const skuId = sku ? sku.id : "00000000-0000-0000-0000-000000000001";
             // 5. Ensure Batches exist for Processing
-            const existingBatches = await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, resolvedTenantId)).limit(1);
+            const existingBatches = await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, resolvedTenantId)).limit(1);
             if (existingBatches.length === 0) {
-                let [order] = await database_js_1.db.select().from(production_js_1.productionOrders).where((0, drizzle_orm_1.eq)(production_js_1.productionOrders.tenantId, resolvedTenantId)).limit(1);
+                let [order] = await database_js_1.db.select().from(production_js_1.productionOrders).where((0, drizzle_orm_2.eq)(production_js_1.productionOrders.tenantId, resolvedTenantId)).limit(1);
                 if (!order) {
-                    const lines = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_1.eq)(masterData_js_1.productionLines.tenantId, resolvedTenantId));
+                    const lines = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_2.eq)(masterData_js_1.productionLines.tenantId, resolvedTenantId));
                     const lineId = lines[0]?.id;
                     [order] = await database_js_1.db
                         .insert(production_js_1.productionOrders)
@@ -289,9 +290,9 @@ class ExecutiveService {
                 ]);
             }
             // 6. Ensure Downtime Logs exist
-            const existingDowntime = await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_1.eq)(production_js_1.downtimeLogs.tenantId, resolvedTenantId)).limit(1);
+            const existingDowntime = await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_2.eq)(production_js_1.downtimeLogs.tenantId, resolvedTenantId)).limit(1);
             if (existingDowntime.length === 0) {
-                const lines = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_1.eq)(masterData_js_1.productionLines.tenantId, resolvedTenantId));
+                const lines = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_2.eq)(masterData_js_1.productionLines.tenantId, resolvedTenantId));
                 const procLine = lines.find(l => l.lineType === "BLENDING" || l.name?.includes("Skid")) || lines[0];
                 const packLine = lines.find(l => l.lineType === "BOTTLING" || l.lineType === "CANNING") || lines[0];
                 if (procLine && packLine) {
@@ -322,7 +323,7 @@ class ExecutiveService {
                 }
             }
             // 7. Ensure Hour-by-Hour (pmHbLogs) rows exist
-            const existingHb = await database_js_1.db.select().from(plantManager_js_1.pmHbLogs).where((0, drizzle_orm_1.eq)(plantManager_js_1.pmHbLogs.tenantId, resolvedTenantId)).limit(1);
+            const existingHb = await database_js_1.db.select().from(plantManager_js_1.pmHbLogs).where((0, drizzle_orm_2.eq)(plantManager_js_1.pmHbLogs.tenantId, resolvedTenantId)).limit(1);
             if (existingHb.length === 0) {
                 await database_js_1.db.insert(plantManager_js_1.pmHbLogs).values([
                     {
@@ -415,17 +416,17 @@ class ExecutiveService {
         await this.ensureExecutiveDataSeeded(tenantId, plantId);
         const isAllPlants = !plantId || plantId === "ALL" || !(0, tenantContext_js_1.isValidUuid)(plantId);
         let resolvedTenantId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
-        const [t] = await database_js_1.db.select().from(tenants_js_1.tenants).where((0, drizzle_orm_1.eq)(tenants_js_1.tenants.id, resolvedTenantId)).limit(1);
+        const [t] = await database_js_1.db.select().from(tenants_js_1.tenants).where((0, drizzle_orm_2.eq)(tenants_js_1.tenants.id, resolvedTenantId)).limit(1);
         if (!t) {
             const [firstT] = await database_js_1.db.select().from(tenants_js_1.tenants).limit(1);
             if (firstT)
                 resolvedTenantId = firstT.id;
         }
         // 1. Live Plants Query
-        const dbPlants = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_1.eq)(tenants_js_1.plants.tenantId, resolvedTenantId));
+        const dbPlants = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_2.eq)(tenants_js_1.plants.tenantId, resolvedTenantId));
         const activePlantList = isAllPlants ? dbPlants : dbPlants.filter(p => p.id === plantId);
         // 2. Production Orders Query
-        const allOrders = await database_js_1.db.select().from(production_js_1.productionOrders).where((0, drizzle_orm_1.eq)(production_js_1.productionOrders.tenantId, resolvedTenantId));
+        const allOrders = await database_js_1.db.select().from(production_js_1.productionOrders).where((0, drizzle_orm_2.eq)(production_js_1.productionOrders.tenantId, resolvedTenantId));
         const filteredOrders = isAllPlants ? allOrders : allOrders.filter(o => o.plantId === plantId);
         let procOrders = filteredOrders.filter(o => o.orderNumber?.includes("PROC") ||
             o.notes?.toLowerCase().includes("processing") ||
@@ -440,7 +441,7 @@ class ExecutiveService {
             packOrders = filteredOrders.slice(half);
         }
         // 3. Batches Query (Processing Formulation & Mixing)
-        const allBatches = await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, resolvedTenantId));
+        const allBatches = await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, resolvedTenantId));
         const filteredBatches = isAllPlants ? allBatches : allBatches.filter(b => b.plantId === plantId);
         const procTargetVolume = filteredBatches.reduce((acc, b) => acc + (Number(b.targetVolume) || 0), 0) || 75000;
         const procActualVolume = filteredBatches.reduce((acc, b) => acc + (Number(b.actualVolume) || 0), 0) || 73850;
@@ -455,7 +456,7 @@ class ExecutiveService {
             : 1.58;
         const packAttainmentPercent = packTargetUnits > 0 ? Number(((packActualUnits / packTargetUnits) * 100).toFixed(1)) : 88.9;
         // 5. Downtime Query
-        const allDowntimes = await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_1.eq)(production_js_1.downtimeLogs.tenantId, resolvedTenantId));
+        const allDowntimes = await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_2.eq)(production_js_1.downtimeLogs.tenantId, resolvedTenantId));
         const filteredDowntimes = isAllPlants ? allDowntimes : allDowntimes.filter(d => d.plantId === plantId);
         const procDowntimeMins = filteredDowntimes
             .filter(d => d.category?.includes("PROCESSING") || d.reasonCode?.includes("CIP") || d.reasonCode?.includes("PASTEURIZER") || d.comments?.toLowerCase().includes("blend"))
@@ -487,8 +488,8 @@ class ExecutiveService {
         const hbRows = await database_js_1.db
             .select()
             .from(plantManager_js_1.pmHbLogs)
-            .where((0, drizzle_orm_1.eq)(plantManager_js_1.pmHbLogs.tenantId, resolvedTenantId))
-            .orderBy((0, drizzle_orm_1.asc)(plantManager_js_1.pmHbLogs.createdAt));
+            .where((0, drizzle_orm_2.eq)(plantManager_js_1.pmHbLogs.tenantId, resolvedTenantId))
+            .orderBy((0, drizzle_orm_2.asc)(plantManager_js_1.pmHbLogs.createdAt));
         let procHbTarget = 0, procHbActual = 0;
         let packHbTarget = 0, packHbActual = 0;
         if (hbRows.length > 0) {
@@ -531,7 +532,7 @@ class ExecutiveService {
                 mttrHours: masterData_js_1.assets.mttrHours
             })
                 .from(masterData_js_1.assets)
-                .where((0, drizzle_orm_1.eq)(masterData_js_1.assets.tenantId, resolvedTenantId));
+                .where((0, drizzle_orm_2.eq)(masterData_js_1.assets.tenantId, resolvedTenantId));
             if (assetRows.length > 0) {
                 const validMtbf = assetRows.filter(a => a.mtbfHours);
                 if (validMtbf.length > 0) {
@@ -546,7 +547,10 @@ class ExecutiveService {
         catch (err) {
             // Safe fallback to baseline
         }
-        const ciProjRows = await database_js_1.db.select().from(ci_js_1.ciProjects);
+        const plantScopeIds = dbPlants.map((p) => p.id).filter(Boolean);
+        const ciProjRows = plantScopeIds.length > 0
+            ? await database_js_1.db.select().from(ci_js_1.ciProjects).where((0, drizzle_orm_1.inArray)(ci_js_1.ciProjects.plantId, plantScopeIds))
+            : [];
         let realizedSavingsUSD = 64600;
         let pipelineSavingsUSD = 71200;
         if (ciProjRows.length > 0) {
@@ -554,7 +558,9 @@ class ExecutiveService {
             pipelineSavingsUSD = ciProjRows.reduce((s, p) => s + Number(p.projectedSavingsAnnual || 0), 0) || pipelineSavingsUSD;
         }
         // 10. Top Losses
-        const ciLossRows = await database_js_1.db.select().from(ci_js_1.ciLosses).orderBy((0, drizzle_orm_1.desc)(ci_js_1.ciLosses.financialImpactUSD)).limit(4);
+        const ciLossRows = plantScopeIds.length > 0
+            ? await database_js_1.db.select().from(ci_js_1.ciLosses).where((0, drizzle_orm_1.inArray)(ci_js_1.ciLosses.plantId, plantScopeIds)).orderBy((0, drizzle_orm_2.desc)(ci_js_1.ciLosses.financialImpactUSD)).limit(4)
+            : [];
         const topLosses = ciLossRows.length > 0
             ? ciLossRows.map(l => ({
                 category: l.category,
@@ -584,7 +590,7 @@ class ExecutiveService {
                 id: p.id,
                 name: p.name,
                 code: p.code || "PLT-MEAT-01",
-                region: `${p.city || 'Oshawa'}, ${p.state || 'ON'}`,
+                region: `${p.city || 'Demo City'}, ${p.state || 'ON'}`,
                 lines: 3,
                 achievement: pAch + "%",
                 activeCI: activeCI || 2,
@@ -803,21 +809,18 @@ class ExecutiveService {
     }
     async getMultiPlantKpis(tenantId) {
         let resolvedTenantId = (0, tenantContext_js_1.isValidUuid)(tenantId) ? tenantId : "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
-        let dbPlants = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_1.eq)(tenants_js_1.plants.tenantId, resolvedTenantId));
-        if (!dbPlants || dbPlants.length === 0) {
-            dbPlants = await database_js_1.db.select().from(tenants_js_1.plants);
-        }
+        const dbPlants = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_2.eq)(tenants_js_1.plants.tenantId, resolvedTenantId));
         if (!dbPlants || dbPlants.length === 0) {
             return {
-                avgOee: "84.2%",
-                avgFpy: "97.9%",
-                labourEfficiency: "93.1%",
-                plants: inMemoryExecutivePlants
+                avgOee: "0.0%",
+                avgFpy: "0.0%",
+                labourEfficiency: "0.0%",
+                plants: []
             };
         }
-        const allLines = await database_js_1.db.select().from(masterData_js_1.productionLines);
-        const allOrders = await database_js_1.db.select().from(production_js_1.productionOrders);
-        const allBatches = await database_js_1.db.select().from(production_js_1.batches);
+        const allLines = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_2.eq)(masterData_js_1.productionLines.tenantId, resolvedTenantId));
+        const allOrders = await database_js_1.db.select().from(production_js_1.productionOrders).where((0, drizzle_orm_2.eq)(production_js_1.productionOrders.tenantId, resolvedTenantId));
+        const allBatches = await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, resolvedTenantId));
         const plantList = dbPlants.map((p, idx) => {
             const plantLines = allLines.filter(l => l.plantId === p.id);
             const plantOrders = allOrders.filter(o => o.plantId === p.id);
@@ -864,7 +867,7 @@ class ExecutiveService {
     async initiatePlantAudit(tenantId, input, userId) {
         let plantName = input.plantName || input.plant || "Plant Facility";
         if (input.plantId && (0, tenantContext_js_1.isValidUuid)(input.plantId)) {
-            const [dbPlant] = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_1.eq)(tenants_js_1.plants.id, input.plantId)).limit(1);
+            const [dbPlant] = await database_js_1.db.select().from(tenants_js_1.plants).where((0, drizzle_orm_2.eq)(tenants_js_1.plants.id, input.plantId)).limit(1);
             if (dbPlant)
                 plantName = dbPlant.name;
         }
@@ -878,7 +881,7 @@ class ExecutiveService {
             success: true,
             plantId: input.plantId,
             plantName,
-            leadAuditor: input.leadAuditor || "Ronald Robinson",
+            leadAuditor: input.leadAuditor || "Sarah Jenkins",
             auditDate: input.auditDate || new Date().toISOString().split("T")[0],
             auditStatus: "Audit In Progress",
             message: `On-site performance audit for ${plantName} initiated successfully!`
@@ -901,15 +904,15 @@ class ExecutiveService {
         const isTenantValid = (0, tenantContext_js_1.isValidUuid)(tenantId);
         // 1. Fetch target batch from PostgreSQL
         const batchQuery = isTenantValid
-            ? (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(production_js_1.batches.batchNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_1.eq)(production_js_1.batches.id, batchNumberOrId) : (0, drizzle_orm_1.sql) `1=0`))
-            : (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(production_js_1.batches.batchNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_1.eq)(production_js_1.batches.id, batchNumberOrId) : (0, drizzle_orm_1.sql) `1=0`);
+            ? (0, drizzle_orm_2.and)((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, tenantId), (0, drizzle_orm_2.or)((0, drizzle_orm_2.eq)(production_js_1.batches.batchNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_2.eq)(production_js_1.batches.id, batchNumberOrId) : (0, drizzle_orm_2.sql) `1=0`))
+            : (0, drizzle_orm_2.or)((0, drizzle_orm_2.eq)(production_js_1.batches.batchNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_2.eq)(production_js_1.batches.id, batchNumberOrId) : (0, drizzle_orm_2.sql) `1=0`);
         let [targetBatch] = await database_js_1.db.select().from(production_js_1.batches).where(batchQuery).limit(1);
         // If batch record not in batches, fallback to production_orders
         let prodOrder = null;
         if (!targetBatch) {
             const orderQuery = isTenantValid
-                ? (0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(production_js_1.productionOrders.tenantId, tenantId), (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(production_js_1.productionOrders.orderNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_1.eq)(production_js_1.productionOrders.id, batchNumberOrId) : (0, drizzle_orm_1.sql) `1=0`))
-                : (0, drizzle_orm_1.or)((0, drizzle_orm_1.eq)(production_js_1.productionOrders.orderNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_1.eq)(production_js_1.productionOrders.id, batchNumberOrId) : (0, drizzle_orm_1.sql) `1=0`);
+                ? (0, drizzle_orm_2.and)((0, drizzle_orm_2.eq)(production_js_1.productionOrders.tenantId, tenantId), (0, drizzle_orm_2.or)((0, drizzle_orm_2.eq)(production_js_1.productionOrders.orderNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_2.eq)(production_js_1.productionOrders.id, batchNumberOrId) : (0, drizzle_orm_2.sql) `1=0`))
+                : (0, drizzle_orm_2.or)((0, drizzle_orm_2.eq)(production_js_1.productionOrders.orderNumber, batchNumberOrId), (0, tenantContext_js_1.isValidUuid)(batchNumberOrId) ? (0, drizzle_orm_2.eq)(production_js_1.productionOrders.id, batchNumberOrId) : (0, drizzle_orm_2.sql) `1=0`);
             const [order] = await database_js_1.db.select().from(production_js_1.productionOrders).where(orderQuery).limit(1);
             if (order) {
                 prodOrder = order;
@@ -932,7 +935,7 @@ class ExecutiveService {
             const [po] = await database_js_1.db
                 .select()
                 .from(production_js_1.productionOrders)
-                .where((0, drizzle_orm_1.eq)(production_js_1.productionOrders.id, targetBatch.productionOrderId))
+                .where((0, drizzle_orm_2.eq)(production_js_1.productionOrders.id, targetBatch.productionOrderId))
                 .limit(1);
             prodOrder = po;
         }
@@ -942,7 +945,7 @@ class ExecutiveService {
         // 2. Fetch Master SKU
         let targetSku = null;
         if (targetBatch.skuId) {
-            const [s] = await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_1.eq)(masterData_js_1.skus.id, targetBatch.skuId)).limit(1);
+            const [s] = await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_2.eq)(masterData_js_1.skus.id, targetBatch.skuId)).limit(1);
             targetSku = s;
         }
         const actualOutputUnits = Number(targetBatch.actualVolume) > 0
@@ -956,15 +959,15 @@ class ExecutiveService {
         let rawMaterialCost = 0;
         let packagingMaterialCost = 0;
         const allBoms = targetSku
-            ? await database_js_1.db.select().from(masterData_js_1.boms).where((0, drizzle_orm_1.eq)(masterData_js_1.boms.skuId, targetSku.id))
+            ? await database_js_1.db.select().from(masterData_js_1.boms).where((0, drizzle_orm_2.eq)(masterData_js_1.boms.skuId, targetSku.id))
             : [];
         const activeBom = allBoms.find(b => b.status === "ACTIVE" || b.isDefault) || allBoms[0];
         let bomItemRows = [];
         if (activeBom) {
-            bomItemRows = await database_js_1.db.select().from(masterData_js_1.bomItems).where((0, drizzle_orm_1.eq)(masterData_js_1.bomItems.bomId, activeBom.id));
+            bomItemRows = await database_js_1.db.select().from(masterData_js_1.bomItems).where((0, drizzle_orm_2.eq)(masterData_js_1.bomItems.bomId, activeBom.id));
         }
         if (bomItemRows.length > 0) {
-            const allSkus = await database_js_1.db.select().from(masterData_js_1.skus);
+            const allSkus = await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_2.eq)(masterData_js_1.skus.tenantId, resolvedTenantId));
             const skuMap = new Map(allSkus.map(s => [s.id, s]));
             for (const item of bomItemRows) {
                 const compSku = item.componentSkuId ? skuMap.get(item.componentSkuId) : null;
@@ -995,7 +998,7 @@ class ExecutiveService {
         const lineId = prodOrder?.lineId;
         let labourStd = null;
         if (lineId) {
-            const [ls] = await database_js_1.db.select().from(masterData_js_1.labourStandards).where((0, drizzle_orm_1.eq)(masterData_js_1.labourStandards.lineId, lineId)).limit(1);
+            const [ls] = await database_js_1.db.select().from(masterData_js_1.labourStandards).where((0, drizzle_orm_2.eq)(masterData_js_1.labourStandards.lineId, lineId)).limit(1);
             labourStd = ls;
         }
         if (!labourStd) {
@@ -1008,7 +1011,7 @@ class ExecutiveService {
                 hourlyLabourRate = parseFloat(parsedRate[0]);
         }
         const orderShiftLogs = prodOrder
-            ? await database_js_1.db.select().from(production_js_1.shiftLogs).where((0, drizzle_orm_1.eq)(production_js_1.shiftLogs.orderId, prodOrder.id))
+            ? await database_js_1.db.select().from(production_js_1.shiftLogs).where((0, drizzle_orm_2.eq)(production_js_1.shiftLogs.orderId, prodOrder.id))
             : [];
         const crew = labourStd?.standardCrew || 6;
         if (orderShiftLogs.length > 0) {
@@ -1031,16 +1034,16 @@ class ExecutiveService {
         let overheadCost = 0;
         let workCenterHourlyRate = 45.0;
         if (lineId) {
-            const [line] = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_1.eq)(masterData_js_1.productionLines.id, lineId)).limit(1);
+            const [line] = await database_js_1.db.select().from(masterData_js_1.productionLines).where((0, drizzle_orm_2.eq)(masterData_js_1.productionLines.id, lineId)).limit(1);
             if (line?.workCenterId) {
-                const [wc] = await database_js_1.db.select().from(masterData_js_1.workCenters).where((0, drizzle_orm_1.eq)(masterData_js_1.workCenters.id, line.workCenterId)).limit(1);
+                const [wc] = await database_js_1.db.select().from(masterData_js_1.workCenters).where((0, drizzle_orm_2.eq)(masterData_js_1.workCenters.id, line.workCenterId)).limit(1);
                 if (wc?.hourlyRate) {
                     workCenterHourlyRate = Number(wc.hourlyRate) || 45.0;
                 }
             }
         }
         const orderDowntime = prodOrder
-            ? await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_1.eq)(production_js_1.downtimeLogs.orderId, prodOrder.id))
+            ? await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_2.eq)(production_js_1.downtimeLogs.orderId, prodOrder.id))
             : [];
         const downtimeHours = orderDowntime.reduce((s, d) => s + (Number(d.durationMinutes) || 0), 0) / 60;
         const nominalMachineHours = (actualOutputUnits / 1000) * 0.4;
@@ -1054,7 +1057,7 @@ class ExecutiveService {
         }
         let scrapLossCost = scrapUnits * (skuStandardCost > 0 ? skuStandardCost : 1.20);
         if (scrapUnits === 0) {
-            const batchLosses = lineId ? await database_js_1.db.select({ financialImpactUSD: ci_js_1.ciLosses.financialImpactUSD }).from(ci_js_1.ciLosses).where((0, drizzle_orm_1.eq)(ci_js_1.ciLosses.lineId, lineId)).catch(() => []) : [];
+            const batchLosses = lineId ? await database_js_1.db.select({ financialImpactUSD: ci_js_1.ciLosses.financialImpactUSD }).from(ci_js_1.ciLosses).where((0, drizzle_orm_2.eq)(ci_js_1.ciLosses.lineId, lineId)).catch(() => []) : [];
             if (batchLosses.length > 0) {
                 const lossVal = batchLosses.reduce((s, l) => s + (Number(l.financialImpactUSD) || 0), 0);
                 if (lossVal > 0)
@@ -1063,7 +1066,7 @@ class ExecutiveService {
         }
         let recoveryValue = 0;
         try {
-            const recoveryRows = await database_js_1.db.select({ estimatedCostUsd: plantManager_js_1.pmRecoveryPlans.estimatedCostUsd }).from(plantManager_js_1.pmRecoveryPlans).where((0, drizzle_orm_1.and)((0, drizzle_orm_1.eq)(plantManager_js_1.pmRecoveryPlans.tenantId, tenantId), (0, drizzle_orm_1.eq)(plantManager_js_1.pmRecoveryPlans.status, "APPLIED"))).catch(() => []);
+            const recoveryRows = await database_js_1.db.select({ estimatedCostUsd: plantManager_js_1.pmRecoveryPlans.estimatedCostUsd }).from(plantManager_js_1.pmRecoveryPlans).where((0, drizzle_orm_2.and)((0, drizzle_orm_2.eq)(plantManager_js_1.pmRecoveryPlans.tenantId, tenantId), (0, drizzle_orm_2.eq)(plantManager_js_1.pmRecoveryPlans.status, "APPLIED"))).catch(() => []);
             if (recoveryRows && recoveryRows.length > 0) {
                 recoveryValue = recoveryRows.reduce((s, r) => s + (Number(r.estimatedCostUsd) || 0), 0) * 0.05;
             }
@@ -1102,11 +1105,11 @@ class ExecutiveService {
         try {
             const isTenantValid = (0, tenantContext_js_1.isValidUuid)(tenantId);
             let dbBatches = isTenantValid
-                ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId))
+                ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, tenantId))
                 : await database_js_1.db.select().from(production_js_1.batches);
             if (!dbBatches || dbBatches.length === 0) {
                 const pos = isTenantValid
-                    ? await database_js_1.db.select().from(production_js_1.productionOrders).where((0, drizzle_orm_1.eq)(production_js_1.productionOrders.tenantId, tenantId))
+                    ? await database_js_1.db.select().from(production_js_1.productionOrders).where((0, drizzle_orm_2.eq)(production_js_1.productionOrders.tenantId, tenantId))
                     : await database_js_1.db.select().from(production_js_1.productionOrders);
                 if (pos && pos.length > 0) {
                     for (const po of pos) {
@@ -1124,7 +1127,7 @@ class ExecutiveService {
                         }).catch(() => { });
                     }
                     dbBatches = isTenantValid
-                        ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId))
+                        ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, tenantId))
                         : await database_js_1.db.select().from(production_js_1.batches);
                 }
             }
@@ -1196,7 +1199,7 @@ class ExecutiveService {
         try {
             const isTenantValid = (0, tenantContext_js_1.isValidUuid)(tenantId);
             const dbBatches = isTenantValid
-                ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId))
+                ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, tenantId))
                 : await database_js_1.db.select().from(production_js_1.batches);
             if (dbBatches && dbBatches.length > 0) {
                 let totalActualSpend = 0;
@@ -1255,7 +1258,7 @@ class ExecutiveService {
         try {
             const isTenantValid = (0, tenantContext_js_1.isValidUuid)(tenantId);
             const dbSkus = isTenantValid
-                ? await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_1.eq)(masterData_js_1.skus.tenantId, tenantId))
+                ? await database_js_1.db.select().from(masterData_js_1.skus).where((0, drizzle_orm_2.eq)(masterData_js_1.skus.tenantId, tenantId))
                 : await database_js_1.db.select().from(masterData_js_1.skus);
             const rawOrPackSkus = dbSkus.filter(s => s.category === "RAW_MATERIAL" || s.category === "PACKAGING");
             if (rawOrPackSkus && rawOrPackSkus.length > 0) {
@@ -1303,10 +1306,10 @@ class ExecutiveService {
         try {
             const isTenantValid = (0, tenantContext_js_1.isValidUuid)(tenantId);
             const dbBatches = isTenantValid
-                ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_1.eq)(production_js_1.batches.tenantId, tenantId))
+                ? await database_js_1.db.select().from(production_js_1.batches).where((0, drizzle_orm_2.eq)(production_js_1.batches.tenantId, tenantId))
                 : await database_js_1.db.select().from(production_js_1.batches);
             const dbDowntime = isTenantValid
-                ? await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_1.eq)(production_js_1.downtimeLogs.tenantId, tenantId))
+                ? await database_js_1.db.select().from(production_js_1.downtimeLogs).where((0, drizzle_orm_2.eq)(production_js_1.downtimeLogs.tenantId, tenantId))
                 : await database_js_1.db.select().from(production_js_1.downtimeLogs);
             const totalDowntimeMinutes = dbDowntime.reduce((s, d) => s + (Number(d.durationMinutes) || 0), 0);
             const overtime = Math.round((totalDowntimeMinutes / 60) * 90 + 3500);
@@ -1346,7 +1349,7 @@ class ExecutiveService {
         try {
             const isTenantValid = (0, tenantContext_js_1.isValidUuid)(tenantId);
             const dbAssets = isTenantValid
-                ? await database_js_1.db.select().from(masterData_js_1.assets).where((0, drizzle_orm_1.eq)(masterData_js_1.assets.tenantId, tenantId))
+                ? await database_js_1.db.select().from(masterData_js_1.assets).where((0, drizzle_orm_2.eq)(masterData_js_1.assets.tenantId, tenantId))
                 : await database_js_1.db.select().from(masterData_js_1.assets);
             if (dbAssets && dbAssets.length > 0) {
                 const mappedRates = dbAssets.slice(0, 6).map((a, idx) => {
@@ -1486,7 +1489,7 @@ class ExecutiveService {
                 await database_js_1.db
                     .update(ci_js_1.ciProjects)
                     .set({ benefitStatus: "Verified & Locked", status: "Completed" })
-                    .where((0, drizzle_orm_1.eq)(ci_js_1.ciProjects.id, input.projectId));
+                    .where((0, drizzle_orm_2.eq)(ci_js_1.ciProjects.id, input.projectId));
             }
         }
         catch (err) {
@@ -1555,9 +1558,9 @@ class ExecutiveService {
             incomingDemandWeek: "142,000 Cases",
             demandCoverage: "98.5%",
             backlog: [
-                { customer: "Costco Wholesale", product: "Apple Juice 1L", qty: "12,000 Cases", due: "2026-09-04", status: "Scheduled" },
-                { customer: "Walmart Stores", product: "Apple Juice 500ML", qty: "8,500 Cases", due: "2026-09-06", status: "Staged" },
-                { customer: "Target Corp", product: "Apple Juice 1L", qty: "6,200 Cases", due: "2026-09-08", status: "Pending Reserve" }
+                { customer: "Atlas Wholesale Club", product: "Apple Juice 1L", qty: "12,000 Cases", due: "2026-09-04", status: "Scheduled" },
+                { customer: "Summit Retail Partners", product: "Apple Juice 500ML", qty: "8,500 Cases", due: "2026-09-06", status: "Staged" },
+                { customer: "Pinnacle Markets", product: "Apple Juice 1L", qty: "6,200 Cases", due: "2026-09-08", status: "Pending Reserve" }
             ]
         };
     }
@@ -1576,9 +1579,9 @@ class ExecutiveService {
             leadTimeDays: "2.4 Days",
             slaExcursions: 2,
             serviceMetrics: [
-                { customer: "Walmart Stores", targetSla: "98.0%", actualSla: "94.8%", status: "At Risk" },
-                { customer: "Costco Wholesale", targetSla: "97.0%", actualSla: "99.1%", status: "Optimal" },
-                { customer: "Target Corp", targetSla: "95.0%", actualSla: "97.5%", status: "Optimal" }
+                { customer: "Summit Retail Partners", targetSla: "98.0%", actualSla: "94.8%", status: "At Risk" },
+                { customer: "Atlas Wholesale Club", targetSla: "97.0%", actualSla: "99.1%", status: "Optimal" },
+                { customer: "Pinnacle Markets", targetSla: "95.0%", actualSla: "97.5%", status: "Optimal" }
             ]
         };
     }
@@ -1761,44 +1764,11 @@ class ExecutiveService {
     // --- REPORTS ---
     async getReports(tenantId) {
         return {
-            activeReportsCount: 4,
+            activeReportsCount: 0,
             dataFreshness: "Real-Time",
             auditCompliance: "100%",
             scheduledDelivery: "Weekly",
-            reports: [
-                {
-                    id: "EXEC-01",
-                    name: "Enterprise Cost & Variance Report (MTD)",
-                    category: "Finance & Cost",
-                    date: "2026-08-31",
-                    cadence: "Monthly",
-                    format: "PDF / Ledger"
-                },
-                {
-                    id: "EXEC-02",
-                    name: "Multi-Plant OEE & Volume Performance Summary",
-                    category: "Operations",
-                    date: "2026-08-31",
-                    cadence: "Weekly (Every Monday)",
-                    format: "PDF / CSV"
-                },
-                {
-                    id: "EXEC-03",
-                    name: "Continuous Improvement Annualized Savings Audit",
-                    category: "Continuous Improvement",
-                    date: "2026-08-31",
-                    cadence: "Quarterly",
-                    format: "Executive Ledger"
-                },
-                {
-                    id: "EXEC-04",
-                    name: "Regional SLA Service Level Scorecard",
-                    category: "Customer Service",
-                    date: "2026-08-31",
-                    cadence: "Weekly",
-                    format: "PDF / CSV"
-                }
-            ]
+            reports: []
         };
     }
     async exportReport(tenantId, input, userId) {
@@ -1835,17 +1805,14 @@ class ExecutiveService {
             console.warn("getNotifications DB query fallback:", err);
         }
         return {
-            unreadCount: 2,
-            notifications: [
-                { id: 1, type: "system", read: false, title: "SLA Warning — Walmart Order Backlog", msg: "Order cycle time nearing SLA limit. Action required to prevent penalty exposure.", time: "1 hr ago", path: "/executive/business/service-level" },
-                { id: 2, type: "finance", read: false, title: "Cost Variance Excursion — Raw Materials", msg: "Raw materials price variance up +$5,200 due to concentrate drift.", time: "3 hrs ago", path: "/executive/finance/variance" }
-            ]
+            unreadCount: 0,
+            notifications: []
         };
     }
     async markNotificationRead(tenantId, input, userId) {
         try {
             if (input.id && (0, tenantContext_js_1.isValidUuid)(input.id)) {
-                await database_js_1.db.update(common_js_1.notifications).set({ isRead: true }).where((0, drizzle_orm_1.eq)(common_js_1.notifications.id, input.id));
+                await database_js_1.db.update(common_js_1.notifications).set({ isRead: true }).where((0, drizzle_orm_2.eq)(common_js_1.notifications.id, input.id));
             }
         }
         catch (err) {
@@ -1872,7 +1839,7 @@ class ExecutiveService {
     async deleteNotification(tenantId, input, userId) {
         try {
             if (input.id && (0, tenantContext_js_1.isValidUuid)(input.id)) {
-                await database_js_1.db.delete(common_js_1.notifications).where((0, drizzle_orm_1.eq)(common_js_1.notifications.id, input.id));
+                await database_js_1.db.delete(common_js_1.notifications).where((0, drizzle_orm_2.eq)(common_js_1.notifications.id, input.id));
             }
         }
         catch (err) {
@@ -1885,6 +1852,12 @@ class ExecutiveService {
         };
     }
     async clearAllNotifications(tenantId, input, userId) {
+        try {
+            await database_js_1.db.delete(common_js_1.notifications);
+        }
+        catch (err) {
+            console.warn("clearAllNotifications DB delete fallback:", err);
+        }
         return {
             success: true,
             message: "All notifications cleared."
@@ -1896,7 +1869,7 @@ class ExecutiveService {
             let resolvedUserId = (0, tenantContext_js_1.isValidUuid)(userId) ? userId : undefined;
             let dbUser = null;
             if (resolvedUserId) {
-                [dbUser] = await database_js_1.db.select().from(users_js_1.users).where((0, drizzle_orm_1.eq)(users_js_1.users.id, resolvedUserId)).limit(1);
+                [dbUser] = await database_js_1.db.select().from(users_js_1.users).where((0, drizzle_orm_2.eq)(users_js_1.users.id, resolvedUserId)).limit(1);
             }
             if (!dbUser) {
                 const allUsers = await database_js_1.db.select().from(users_js_1.users);
@@ -1908,8 +1881,8 @@ class ExecutiveService {
                 return {
                     email: dbUser.email || "victoria.sterling@maintenx.internal",
                     phone: dbUser.phone || "+1 (555) 999-0000",
-                    plant: plantName,
-                    shift: "Corporate (09:00 - 17:00)",
+                    plant: dbUser.plantLocation || plantName,
+                    shift: dbUser.shift || "Corporate (09:00 - 17:00)",
                     role: "VP of Global Manufacturing Operations",
                     name: `${dbUser.firstName || 'Victoria'} ${dbUser.lastName || 'Sterling'}`,
                     employeeId: `EMP-${dbUser.id.slice(0, 4).toUpperCase()}`,
@@ -1948,9 +1921,11 @@ class ExecutiveService {
                     .set({
                     firstName: names[0] || undefined,
                     lastName: names.slice(1).join(" ") || undefined,
-                    phone: input.phone || undefined
+                    phone: input.phone || undefined,
+                    plantLocation: input.plant || input.plantLocation || undefined,
+                    shift: input.shift || undefined
                 })
-                    .where((0, drizzle_orm_1.eq)(users_js_1.users.id, userId));
+                    .where((0, drizzle_orm_2.eq)(users_js_1.users.id, userId));
             }
         }
         catch (err) {

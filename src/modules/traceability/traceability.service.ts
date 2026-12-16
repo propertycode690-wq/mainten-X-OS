@@ -26,8 +26,8 @@ export class TraceabilityService {
       affectedFinishedLots: ["LOT-FG-2026-0885", "LOT-FG-2026-0886"],
       totalAffectedUnits: 48000,
       customerShipmentsImpacted: [
-        { customer: "Kroger Supermarkets", shipment: "SHIP-2026-0819", quantity: 24000, status: "DELIVERED" },
-        { customer: "Costco Wholesale", shipment: "SHIP-2026-0820", quantity: 24000, status: "IN_TRANSIT" },
+        { customer: "Crestview Supermarkets", shipment: "SHIP-2026-0819", quantity: 24000, status: "DELIVERED" },
+        { customer: "Atlas Wholesale Club", shipment: "SHIP-2026-0820", quantity: 24000, status: "IN_TRANSIT" },
       ],
       quarantineImmediateAction: "Auto-digital lock placed on all related batches & warehouse pallets.",
     };

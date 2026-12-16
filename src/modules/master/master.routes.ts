@@ -1,12 +1,13 @@
 import { FastifyInstance } from "fastify";
 import { masterAdminController } from "./master.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
-import { authorizeRoles } from "../../middleware/authorize.js";
+import { authorizeMasterAdmin } from "../../middleware/authorize.js";
+import { listDemoRequests, updateDemoRequestStatus } from "./demoRequests.js";
 
 export async function masterRoutes(fastify: FastifyInstance) {
   // All master admin routes are protected by JWT authentication and role authorization
   fastify.addHook("preHandler", authenticate);
-  fastify.addHook("preHandler", authorizeRoles(["master_admin", "admin", "system_admin", "super_admin"]));
+  fastify.addHook("preHandler", authorizeMasterAdmin());
 
   // 1. Control Center / Dashboard
   fastify.get("/dashboard", masterAdminController.getDashboard.bind(masterAdminController));
@@ -70,4 +71,16 @@ export async function masterRoutes(fastify: FastifyInstance) {
   // 12. Platform Settings
   fastify.get("/settings", masterAdminController.getSettings.bind(masterAdminController));
   fastify.put("/settings", masterAdminController.updateSettings.bind(masterAdminController));
+
+  // 13. Public Demo Requests (from Landing Page)
+  fastify.get("/demo-requests", async (_request, reply) => {
+    const items = await listDemoRequests();
+    return reply.send({ success: true, data: items });
+  });
+  fastify.patch("/demo-requests/:id/status", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const { status } = (request.body as { status?: string }) || {};
+    const updated = await updateDemoRequestStatus(id, status || "");
+    return reply.send({ success: true, data: updated });
+  });
 }

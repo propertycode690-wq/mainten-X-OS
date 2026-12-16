@@ -1,9 +1,14 @@
 import { FastifyInstance } from "fastify";
 import { qualityController } from "./quality.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
+import { authorizeRoles } from "../../middleware/authorize.js";
 
 export async function qualityRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
+  fastify.addHook("preHandler", authorizeRoles([
+    "quality", "supervisor", "line_lead", "operator", "plant_manager",
+    "admin", "company_admin", "system_admin", "super_admin", "master_admin",
+  ]));
 
   fastify.get("/summary", { schema: { tags: ["Quality & QMS"], summary: "Quality Control Dashboard KPI Summary" } }, qualityController.getQualitySummary.bind(qualityController));
   fastify.get("/dashboard", { schema: { tags: ["Quality & QMS"], summary: "Quality Control Dashboard KPI Summary (Alias)" } }, qualityController.getQualitySummary.bind(qualityController));

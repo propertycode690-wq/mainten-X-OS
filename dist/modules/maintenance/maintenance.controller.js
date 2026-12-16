@@ -104,6 +104,15 @@ class MaintenanceController {
         const data = await maintenance_service_js_1.maintenanceService.deletePMSchedule(request.user.tenantId, id);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, "PM Schedule deleted successfully"));
     }
+    async getPMChecklistTemplates(request, reply) {
+        const data = await maintenance_service_js_1.maintenanceService.listPMChecklistTemplates(request.user.tenantId);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
+    }
+    async createPMChecklistTemplate(request, reply) {
+        const plantId = await (0, tenantContext_js_1.resolvePlantId)(request.user.tenantId, request.user.plantId);
+        const data = await maintenance_service_js_1.maintenanceService.createPMChecklistTemplate(request.user.tenantId, plantId, request.body);
+        return reply.status(201).send((0, responseFormatter_js_1.formatSuccess)(data, "PM Checklist template created successfully"));
+    }
     async executePMChecklist(request, reply) {
         const plantId = await (0, tenantContext_js_1.resolvePlantId)(request.user.tenantId, request.user.plantId);
         const data = await maintenance_service_js_1.maintenanceService.executePMChecklist(request.user.tenantId, plantId, request.body);
@@ -148,6 +157,18 @@ class MaintenanceController {
         const userId = request.user?.userId || request.user?.id;
         const data = await maintenance_service_js_1.maintenanceService.updateProfile(request.user.tenantId, userId, request.body);
         return reply.send((0, responseFormatter_js_1.formatSuccess)(data, "Profile updated successfully"));
+    }
+    async getFailureCodes(request, reply) {
+        const data = await maintenance_service_js_1.maintenanceService.listFailureCodes(request.user.tenantId);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data));
+    }
+    async createFailureCode(request, reply) {
+        const data = await maintenance_service_js_1.maintenanceService.createFailureCode(request.user.tenantId, request.body);
+        return reply.status(201).send((0, responseFormatter_js_1.formatSuccess)(data, "Failure code added to catalog"));
+    }
+    async deleteFailureCode(request, reply) {
+        const data = await maintenance_service_js_1.maintenanceService.deleteFailureCode(request.user.tenantId, request.params.id);
+        return reply.send((0, responseFormatter_js_1.formatSuccess)(data, "Failure code deleted"));
     }
     async getSpareParts(request, reply) {
         const tenantId = request.user?.tenantId;

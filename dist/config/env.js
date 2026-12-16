@@ -32,11 +32,17 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.env = void 0;
 const zod_1 = require("zod");
 const dotenv = __importStar(require("dotenv"));
-dotenv.config();
+const node_path_1 = __importDefault(require("node:path"));
+const node_url_1 = require("node:url");
+const __dirname = node_path_1.default.dirname((0, node_url_1.fileURLToPath)(import.meta.url));
+dotenv.config({ path: node_path_1.default.resolve(__dirname, "../../.env"), override: true });
 const envSchema = zod_1.z.object({
     NODE_ENV: zod_1.z.enum(["development", "production", "test"]).default("development"),
     PORT: zod_1.z.coerce.number().default(4000),

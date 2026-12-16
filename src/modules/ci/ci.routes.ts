@@ -30,6 +30,8 @@ export async function ciRoutes(fastify: FastifyInstance) {
 
   // 4. Evidence Locker
   fastify.get("/rca/evidence", { schema: { tags: ["RCA 2.0"], summary: "List RCA Evidence Items" } }, ciController.getEvidence.bind(ciController));
+  fastify.post("/rca/evidence/upload", { schema: { tags: ["RCA 2.0"], summary: "Upload RCA Evidence File" } }, ciController.uploadEvidenceFile.bind(ciController));
+  fastify.get("/rca/evidence/file/:filename", { schema: { tags: ["RCA 2.0"], summary: "Download/View RCA Evidence File" } }, ciController.getEvidenceFile.bind(ciController));
   fastify.post("/rca/evidence", { schema: { tags: ["RCA 2.0"], summary: "Log RCA Evidence Item" } }, ciController.createEvidence.bind(ciController));
   fastify.put("/rca/evidence/:id", { schema: { tags: ["RCA 2.0"], summary: "Update RCA Evidence Item" } }, ciController.updateEvidence.bind(ciController));
   fastify.delete("/rca/evidence/:id", { schema: { tags: ["RCA 2.0"], summary: "Delete RCA Evidence Item" } }, ciController.deleteEvidence.bind(ciController));
@@ -73,4 +75,7 @@ export async function ciRoutes(fastify: FastifyInstance) {
   // 11. Reliability & Bad Actors
   fastify.get("/reliability", { schema: { tags: ["Reliability"], summary: "List Reliability & Bad Actor Records" } }, ciController.getReliabilityRecords.bind(ciController));
   fastify.post("/reliability/:assetId/launch-rca", { schema: { tags: ["Reliability"], summary: "Launch Systematic RCA from Bad Actor Asset" } }, ciController.launchRcaFromBadActor.bind(ciController));
+
+  // 12. Responsible Users Directory (Scoped for CAPA Assignment)
+  fastify.get("/users", { schema: { tags: ["CAPA"], summary: "List Active Users for Action Assignment" } }, ciController.getResponsibleUsers.bind(ciController));
 }

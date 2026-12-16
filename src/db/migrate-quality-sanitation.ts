@@ -118,7 +118,7 @@ export async function runQualitySanitationMigration() {
         loop VARCHAR(255) DEFAULT 'CIP Loop 01',
         notes TEXT DEFAULT '',
         verified_at TIMESTAMP WITH TIME ZONE,
-        verified_by VARCHAR(150) DEFAULT 'Stephanie Kuzmych',
+        verified_by VARCHAR(150) DEFAULT 'Dr. Rachel Thorne',
         status VARCHAR(64) DEFAULT 'PENDING',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()

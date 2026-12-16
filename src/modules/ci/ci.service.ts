@@ -1,4 +1,7 @@
+import fs from "fs";
+import path from "path";
 import { pool } from "../../config/database.js";
+import { notifyHandoff } from "../../shared/utils/notifyHandoff.js";
 
 export interface UserContext {
   tenantId?: string | null;
@@ -82,8 +85,12 @@ export interface RcaEvidenceEntity {
   title: string;
   details: string;
   fileUrl?: string | null;
+  sampleId?: string | null;
   uploadedBy: string;
   date: string;
+  updatedBy?: string | null;
+  updatedAt?: string | null;
+  activityHistory?: Array<{ action: string; by: string; at: string; details?: string }>;
   createdAt?: string;
 }
 
@@ -113,8 +120,11 @@ export interface CapaActionEntity {
   completionDate?: string | null;
   evidenceNotes?: string | null;
   effectivenessResult?: string | null;
+  preventionMethod?: string | null;
+  createdBy?: string | null;
   verifiedBy?: string | null;
   verifiedAt?: string | null;
+  verificationDate?: string | null;
   createdAt?: string;
 }
 
@@ -123,11 +133,24 @@ export interface CILossEntity {
   category: string;
   plantId: string;
   lineId: string;
+  lineName?: string | null;
   assetId: string;
+  assetName?: string | null;
   eventName: string;
   stage?: string;
+  startTime?: string | null;
+  endTime?: string | null;
   hoursLost: number;
   unitsLost: number;
+  reworkQuantity?: number;
+  inputQuantity?: number | null;
+  actualOutput?: number | null;
+  expectedOutput?: number | null;
+  recordType?: string | null;
+  materialName?: string | null;
+  batchNumber?: string | null;
+  issueCategory?: string | null;
+  reportedBy?: string | null;
   financialImpactUSD: number;
   linkedRcaId?: string | null;
   linkedProjectId?: string | null;
@@ -522,10 +545,15 @@ export class CIService {
   }
 
   async createInvestigation(data: Partial<RCAInvestigationEntity>, userContext?: UserContext): Promise<RCAInvestigationEntity> {
-    const nextSeqRes = await pool.query("SELECT COUNT(*) FROM ci_rca_investigations");
-    const count = Number(nextSeqRes.rows[0].count) + 1;
     const year = new Date().getFullYear();
-    const newId = data.id || `RCA-${year}-${String(count).padStart(3, "0")}`;
+    const seqRes = await pool.query(
+      `SELECT COALESCE(MAX(CAST(substring(id FROM '^RCA-[0-9]{4}-([0-9]+)$') AS INTEGER)), 0) AS max_seq
+       FROM ci_rca_investigations
+       WHERE id LIKE $1`,
+      [`RCA-${year}-%`]
+    );
+    const nextSeq = Number(seqRes.rows[0]?.max_seq || 0) + 1;
+    const newId = data.id || `RCA-${year}-${String(nextSeq).padStart(3, "0")}`;
     const userName = userContext?.userName || "Lead CI Engineer";
     const tId = isUuid(userContext?.tenantId) ? userContext!.tenantId : null;
 
@@ -540,18 +568,18 @@ export class CIService {
       [
         newId,
         data.plantId || userContext?.plantId || "PLT-01",
-        data.title || "Critical Component Failure Investigation",
+        data.title || "Investigation",
         data.stage || "PACKAGING",
-        data.assetId || "AST-001",
-        data.assetName || "Primary Production Asset",
-        data.lineId || "LIN-01",
-        data.lineName || "Line 1 — Production",
+        data.assetId || "",
+        data.assetName || "",
+        data.lineId || "",
+        data.lineName || "",
         data.sourceBreakdownId || null,
         data.sourceWorkOrderId || null,
         data.severity || "High",
         data.status || "Open",
         data.currentPhase || "Event",
-        data.problemStatement || "Problem statement pending technical review.",
+        data.problemStatement || "",
         data.leadInvestigator || userName,
         JSON.stringify(data.teamMembers || [userName]),
         data.eventDate || new Date().toISOString().substring(0, 10),
@@ -720,6 +748,64 @@ export class CIService {
   // ============================================================================
   // 3. EVIDENCE LOCKER
   // ============================================================================
+  private evidenceColumnsEnsured = false;
+
+  private async ensureEvidenceColumns() {
+    if (this.evidenceColumnsEnsured) return;
+    await pool.query(`
+      ALTER TABLE ci_rca_evidence
+        ADD COLUMN IF NOT EXISTS sample_id VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS updated_by VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS activity_history JSONB DEFAULT '[]'::jsonb
+    `);
+    this.evidenceColumnsEnsured = true;
+  }
+
+  private getEvidenceUploadDir(): string {
+    const dir = path.resolve(process.cwd(), "uploads", "ci-evidence");
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    return dir;
+  }
+
+  async saveUploadedEvidenceFile(payload: { fileName: string; mimeType?: string; base64Data: string }) {
+    const allowedExts = new Set([".jpg", ".jpeg", ".png", ".pdf", ".csv", ".xls", ".xlsx", ".txt"]);
+    const rawName = path.basename(payload.fileName || "evidence");
+    const ext = path.extname(rawName).toLowerCase();
+    if (!allowedExts.has(ext)) {
+      throw new Error(`Unsupported file type "${ext || "unknown"}". Allowed: JPG, JPEG, PNG, PDF, CSV, XLS, XLSX, TXT`);
+    }
+    const base64Clean = String(payload.base64Data || "").replace(/^data:[^;]+;base64,/, "");
+    if (!base64Clean) {
+      throw new Error("Empty file data");
+    }
+    const buffer = Buffer.from(base64Clean, "base64");
+    if (buffer.length > 10 * 1024 * 1024) {
+      throw new Error("File size exceeds 10 MB limit");
+    }
+    const safeStem = rawName.replace(ext, "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60) || "file";
+    const storedName = `${Date.now()}_${safeStem}${ext}`;
+    const fullPath = path.join(this.getEvidenceUploadDir(), storedName);
+    fs.writeFileSync(fullPath, buffer);
+    return {
+      fileUrl: `/api/v1/ci/rca/evidence/file/${encodeURIComponent(storedName)}`,
+      storedName,
+      originalName: rawName,
+      size: buffer.length,
+    };
+  }
+
+  getUploadedEvidenceFilePath(storedName: string): string {
+    const safeName = path.basename(storedName);
+    const fullPath = path.join(this.getEvidenceUploadDir(), safeName);
+    if (!fs.existsSync(fullPath)) {
+      throw new Error("Evidence file not found");
+    }
+    return fullPath;
+  }
+
   private mapEvidence(r: any): RcaEvidenceEntity {
     return {
       id: r.id,
@@ -728,13 +814,18 @@ export class CIService {
       title: r.title,
       details: r.details,
       fileUrl: r.file_url,
+      sampleId: r.sample_id || null,
       uploadedBy: r.uploaded_by,
       date: r.date,
+      updatedBy: r.updated_by || null,
+      updatedAt: r.updated_at || null,
+      activityHistory: Array.isArray(r.activity_history) ? r.activity_history : [],
       createdAt: r.created_at,
     };
   }
 
   async listEvidence(rcaId?: string): Promise<RcaEvidenceEntity[]> {
+    await this.ensureEvidenceColumns();
     let query = "SELECT * FROM ci_rca_evidence";
     const params: any[] = [];
     if (rcaId && rcaId !== "ALL") {
@@ -747,24 +838,42 @@ export class CIService {
   }
 
   async createEvidence(data: Partial<RcaEvidenceEntity>, userContext?: UserContext): Promise<RcaEvidenceEntity> {
-    const seq = await pool.query("SELECT COUNT(*) FROM ci_rca_evidence");
-    const count = Number(seq.rows[0].count) + 1;
-    const newId = data.id || `EVD-${String(count).padStart(2, "0")}`;
+    await this.ensureEvidenceColumns();
+    if (!data.rcaId) {
+      throw new Error("Related Investigation (rcaId) is required");
+    }
+    const seq = await pool.query(
+      `SELECT COALESCE(MAX(CAST(substring(id FROM '^EVD-([0-9]+)$') AS INTEGER)), 0) AS max_seq FROM ci_rca_evidence`
+    );
+    const nextSeq = Number(seq.rows[0]?.max_seq || 0) + 1;
+    const newId = data.id || `EVD-${String(nextSeq).padStart(2, "0")}`;
     const userName = userContext?.userName || "Lead CI Engineer";
+    const nowIso = new Date().toISOString();
+    const initialHistory = [
+      {
+        action: "Uploaded",
+        by: data.uploadedBy || userName,
+        at: nowIso,
+        details: `Evidence "${data.title || "Untitled"}" added (${data.type || "Other"})`,
+      },
+    ];
 
     const res = await pool.query(
-      `INSERT INTO ci_rca_evidence (id, rca_id, type, title, details, file_url, uploaded_by, date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO ci_rca_evidence (id, rca_id, type, title, details, file_url, sample_id, uploaded_by, date, updated_by, updated_at, activity_history)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), $11::jsonb)
        RETURNING *`,
       [
         newId,
-        data.rcaId || "RCA-2026-001",
-        data.type || "Physical Photo",
-        data.title || "Observation Evidence",
-        data.details || "Details pending input.",
+        data.rcaId,
+        data.type || "Other",
+        data.title || "Evidence Record",
+        data.details || "",
         data.fileUrl || null,
+        data.sampleId || null,
         data.uploadedBy || userName,
-        data.date || new Date().toISOString().substring(0, 10),
+        data.date || nowIso.substring(0, 10),
+        data.uploadedBy || userName,
+        JSON.stringify(initialHistory),
       ]
     );
 
@@ -782,20 +891,56 @@ export class CIService {
   }
 
   async updateEvidence(id: string, data: Partial<RcaEvidenceEntity>, userContext?: UserContext): Promise<RcaEvidenceEntity> {
+    await this.ensureEvidenceColumns();
+    const existingRes = await pool.query("SELECT * FROM ci_rca_evidence WHERE id = $1", [id]);
+    if (existingRes.rows.length === 0) {
+      throw new Error(`Evidence ${id} not found`);
+    }
+    const existingRow = existingRes.rows[0];
+    const userName = userContext?.userName || "Lead CI Engineer";
+
     const fields: string[] = [];
     const values: any[] = [];
     let idx = 1;
+    const changed: string[] = [];
 
-    if (data.rcaId !== undefined) { fields.push(`rca_id = $${idx++}`); values.push(data.rcaId); }
-    if (data.type !== undefined) { fields.push(`type = $${idx++}`); values.push(data.type); }
-    if (data.title !== undefined) { fields.push(`title = $${idx++}`); values.push(data.title); }
-    if (data.details !== undefined) { fields.push(`details = $${idx++}`); values.push(data.details); }
-    if (data.fileUrl !== undefined) { fields.push(`file_url = $${idx++}`); values.push(data.fileUrl); }
+    if (data.rcaId !== undefined && data.rcaId !== existingRow.rca_id) {
+      fields.push(`rca_id = $${idx++}`); values.push(data.rcaId); changed.push("Related Investigation");
+    }
+    if (data.type !== undefined && data.type !== existingRow.type) {
+      fields.push(`type = $${idx++}`); values.push(data.type); changed.push("Evidence Type");
+    }
+    if (data.title !== undefined && data.title !== existingRow.title) {
+      fields.push(`title = $${idx++}`); values.push(data.title); changed.push("Evidence Name");
+    }
+    if (data.details !== undefined && data.details !== existingRow.details) {
+      fields.push(`details = $${idx++}`); values.push(data.details); changed.push("Evidence Notes");
+    }
+    if (data.sampleId !== undefined && data.sampleId !== existingRow.sample_id) {
+      fields.push(`sample_id = $${idx++}`); values.push(data.sampleId); changed.push("Batch / Sample ID");
+    }
+    // Preserve original file_url: do not allow silent replacement unless no file existed before
+    if (!existingRow.file_url && data.fileUrl) {
+      fields.push(`file_url = $${idx++}`); values.push(data.fileUrl); changed.push("Attached File");
+    }
 
     if (fields.length === 0) {
-      const existing = await pool.query("SELECT * FROM ci_rca_evidence WHERE id = $1", [id]);
-      return this.mapEvidence(existing.rows[0]);
+      return this.mapEvidence(existingRow);
     }
+
+    const prevHistory = Array.isArray(existingRow.activity_history) ? existingRow.activity_history : [];
+    const nextHistory = [
+      ...prevHistory,
+      {
+        action: "Updated",
+        by: userName,
+        at: new Date().toISOString(),
+        details: `Updated: ${changed.join(", ")}`,
+      },
+    ];
+    fields.push(`updated_by = $${idx++}`); values.push(userName);
+    fields.push(`updated_at = NOW()`);
+    fields.push(`activity_history = $${idx++}::jsonb`); values.push(JSON.stringify(nextHistory));
 
     values.push(id);
     const res = await pool.query(
@@ -810,7 +955,7 @@ export class CIService {
       action: "CI_EVIDENCE_UPDATED",
       entityType: "RCA Evidence",
       entityId: id,
-      newValues: data,
+      newValues: { ...data, changed },
     });
 
     return this.mapEvidence(res.rows[0]);
@@ -966,10 +1111,25 @@ export class CIService {
       completionDate: r.completion_date,
       evidenceNotes: r.evidence_notes,
       effectivenessResult: r.effectiveness_result,
+      preventionMethod: r.prevention_method || null,
+      createdBy: r.created_by || null,
       verifiedBy: r.verified_by,
       verifiedAt: r.verified_at,
+      verificationDate: r.verified_at ? new Date(r.verified_at).toISOString().substring(0, 10) : null,
       createdAt: r.created_at,
     };
+  }
+
+  private capaColumnsEnsured = false;
+
+  private async ensureCapaColumns() {
+    if (this.capaColumnsEnsured) return;
+    await pool.query(`
+      ALTER TABLE ci_capa_actions
+        ADD COLUMN IF NOT EXISTS prevention_method VARCHAR(120),
+        ADD COLUMN IF NOT EXISTS created_by VARCHAR(255)
+    `);
+    this.capaColumnsEnsured = true;
   }
 
   async listCapaActions(filters?: {
@@ -980,6 +1140,7 @@ export class CIService {
     stage?: string;
     tenantId?: string;
   }): Promise<CapaActionEntity[]> {
+    await this.ensureCapaColumns();
     let query = "SELECT * FROM ci_capa_actions WHERE 1=1";
     const params: any[] = [];
     let idx = 1;
@@ -1015,18 +1176,25 @@ export class CIService {
   }
 
   async createCapaAction(data: Partial<CapaActionEntity>, userContext?: UserContext): Promise<CapaActionEntity> {
-    const seq = await pool.query("SELECT COUNT(*) FROM ci_capa_actions");
-    const count = Number(seq.rows[0].count) + 1;
+    await this.ensureCapaColumns();
     const year = new Date().getFullYear();
-    const newId = data.id || `CAPA-${year}-${String(count).padStart(3, "0")}`;
+    const seq = await pool.query(
+      `SELECT COALESCE(MAX(CAST(substring(id FROM '^CAPA-[0-9]{4}-([0-9]+)$') AS INTEGER)), 0) AS max_seq
+       FROM ci_capa_actions
+       WHERE id LIKE $1`,
+      [`CAPA-${year}-%`]
+    );
+    const nextSeq = Number(seq.rows[0]?.max_seq || 0) + 1;
+    const newId = data.id || `CAPA-${year}-${String(nextSeq).padStart(3, "0")}`;
     const tId = isUuid(userContext?.tenantId) ? userContext!.tenantId : null;
+    const creator = data.createdBy || userContext?.userName || "Lead CI Engineer";
 
     const res = await pool.query(
       `INSERT INTO ci_capa_actions (
         id, rca_id, project_id, description, action_type, owner,
         due_date, priority, stage, status, completion_date, evidence_notes,
-        effectiveness_result, verified_by, verified_at, tenant_id
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        effectiveness_result, prevention_method, created_by, verified_by, verified_at, tenant_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
       RETURNING *`,
       [
         newId,
@@ -1034,14 +1202,16 @@ export class CIService {
         data.projectId || null,
         data.description || "Action item description",
         data.actionType || "Corrective",
-        data.owner || userContext?.userName || "Lead CI Engineer",
+        data.owner || creator,
         data.dueDate || new Date().toISOString().substring(0, 10),
         data.priority || "Medium",
         data.stage || "PACKAGING",
-        data.status || "Open",
+        "Open",
         data.completionDate || null,
         data.evidenceNotes || null,
         data.effectivenessResult || null,
+        data.preventionMethod || null,
+        creator,
         data.verifiedBy || null,
         data.verifiedAt || null,
         tId,
@@ -1058,6 +1228,17 @@ export class CIService {
       newValues: { id: newId, description: data.description, owner: data.owner, dueDate: data.dueDate },
     });
 
+    await notifyHandoff({
+      tenantId: userContext?.tenantId,
+      plantId: userContext?.plantId,
+      title: `New CAPA Action Assigned — ${newId}`,
+      message: `${data.description || "CAPA Action"} | Owner: ${data.owner || "Unassigned"} | Due: ${data.dueDate || "TBD"}`,
+      category: "CI",
+      severity: data.priority === "Critical" ? "CRITICAL" : "INFO",
+      targetRole: "CI",
+      linkUrl: "/ci/capa/corrective",
+    });
+
     return this.mapCapa(res.rows[0]);
   }
 
@@ -1066,6 +1247,19 @@ export class CIService {
     data: Partial<CapaActionEntity>,
     userContext?: UserContext
   ): Promise<CapaActionEntity> {
+    await this.ensureCapaColumns();
+    const existingRes = await pool.query("SELECT * FROM ci_capa_actions WHERE id = $1", [id]);
+    if (existingRes.rows.length === 0) throw new Error(`CAPA Action ${id} not found`);
+    const existing = existingRes.rows[0];
+
+    const isAlreadyVerified = existing.status === "Verified" || existing.status === "Verified & Closed";
+    if (isAlreadyVerified && data.status && data.status !== existing.status) {
+      throw new Error("Verified & Closed actions cannot be reopened directly. Use Effectiveness Verification if Not Effective.");
+    }
+    if ((data.status === "Verified" || data.status === "Verified & Closed") && existing.effectiveness_result !== "Effective" && data.effectivenessResult !== "Effective") {
+      throw new Error("Action cannot be marked Verified & Closed without completing Effectiveness Verification.");
+    }
+
     const fields: string[] = [];
     const params: any[] = [];
     let idx = 1;
@@ -1093,6 +1287,10 @@ export class CIService {
     if (data.rcaId !== undefined) {
       fields.push(`rca_id = $${idx++}`);
       params.push(data.rcaId);
+    }
+    if (data.preventionMethod !== undefined) {
+      fields.push(`prevention_method = $${idx++}`);
+      params.push(data.preventionMethod);
     }
     if (data.completionDate !== undefined) {
       fields.push(`completion_date = $${idx++}`);
@@ -1135,6 +1333,19 @@ export class CIService {
     evidenceNotes?: string,
     userContext?: UserContext
   ): Promise<CapaActionEntity> {
+    await this.ensureCapaColumns();
+    const existingRes = await pool.query("SELECT * FROM ci_capa_actions WHERE id = $1", [id]);
+    if (existingRes.rows.length === 0) throw new Error(`CAPA Action ${id} not found`);
+    const existing = existingRes.rows[0];
+
+    const isAlreadyVerified = existing.status === "Verified" || existing.status === "Verified & Closed";
+    if (isAlreadyVerified && status !== existing.status) {
+      throw new Error("Verified & Closed actions cannot be reopened directly.");
+    }
+    if ((status === "Verified" || status === "Verified & Closed") && existing.effectiveness_result !== "Effective") {
+      throw new Error("Cannot mark Verified & Closed without Effectiveness Verification.");
+    }
+
     let query = "UPDATE ci_capa_actions SET status = $1";
     const params: any[] = [status];
     let idx = 2;
@@ -1170,20 +1381,27 @@ export class CIService {
   async verifyCapaEffectiveness(
     id: string,
     effectivenessResult: string,
-    userContext?: UserContext
+    userContext?: UserContext,
+    verificationNotes?: string,
+    returnStatus?: string
   ): Promise<CapaActionEntity> {
+    await this.ensureCapaColumns();
     const timestamp = new Date().toISOString().substring(0, 16).replace("T", " ");
-    const userName = userContext?.userName || "Quality Manager";
+    const userName = userContext?.userName || "Lead CI Engineer";
+    const isEffective = String(effectivenessResult).toLowerCase() === "effective" || String(effectivenessResult).toLowerCase().includes("verified");
+    const nextStatus = isEffective ? "Verified & Closed" : (returnStatus === "Open" ? "Open" : "In Progress");
+    const normalizedResult = isEffective ? "Effective" : "Not Effective";
 
     const res = await pool.query(
       `UPDATE ci_capa_actions SET
-        status = 'Verified',
-        effectiveness_result = $1,
-        verified_by = $2,
-        verified_at = $3
-       WHERE id = $4
+        status = $1,
+        effectiveness_result = $2,
+        evidence_notes = COALESCE($3, evidence_notes),
+        verified_by = $4,
+        verified_at = $5
+       WHERE id = $6
        RETURNING *`,
-      [effectivenessResult, userName, timestamp, id]
+      [nextStatus, normalizedResult, verificationNotes || null, userName, timestamp, id]
     );
     if (res.rows.length === 0) throw new Error(`CAPA Action ${id} not found`);
 
@@ -1194,7 +1412,7 @@ export class CIService {
       action: "CI_CAPA_EFFECTIVENESS_VERIFIED",
       entityType: "CAPA Action",
       entityId: id,
-      newValues: { effectivenessResult, verifiedBy: userName },
+      newValues: { status: nextStatus, effectivenessResult: normalizedResult, verificationNotes, verifiedBy: userName },
     });
 
     return this.mapCapa(res.rows[0]);
@@ -1216,17 +1434,53 @@ export class CIService {
   // ============================================================================
   // 6. LOSS ANALYSIS
   // ============================================================================
+  private lossColumnsEnsured = false;
+
+  private async ensureLossColumns() {
+    if (this.lossColumnsEnsured) return;
+    await pool.query(`
+      ALTER TABLE ci_losses
+        ADD COLUMN IF NOT EXISTS line_name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS asset_name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS start_time VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS end_time VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS rework_quantity INTEGER DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS input_quantity NUMERIC(12, 2),
+        ADD COLUMN IF NOT EXISTS actual_output NUMERIC(12, 2),
+        ADD COLUMN IF NOT EXISTS expected_output NUMERIC(12, 2),
+        ADD COLUMN IF NOT EXISTS record_type VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS material_name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS batch_number VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS issue_category VARCHAR(120),
+        ADD COLUMN IF NOT EXISTS reported_by VARCHAR(255)
+    `);
+    this.lossColumnsEnsured = true;
+  }
+
   private mapLoss(r: any): CILossEntity {
     return {
       id: r.id,
       category: r.category,
       plantId: r.plant_id,
       lineId: r.line_id,
+      lineName: r.line_name || null,
       assetId: r.asset_id,
+      assetName: r.asset_name || null,
       eventName: r.event_name,
       stage: r.stage || "PACKAGING",
+      startTime: r.start_time || null,
+      endTime: r.end_time || null,
       hoursLost: Number(r.hours_lost),
       unitsLost: Number(r.units_lost),
+      reworkQuantity: r.rework_quantity != null ? Number(r.rework_quantity) : 0,
+      inputQuantity: r.input_quantity != null ? Number(r.input_quantity) : null,
+      actualOutput: r.actual_output != null ? Number(r.actual_output) : null,
+      expectedOutput: r.expected_output != null ? Number(r.expected_output) : null,
+      recordType: r.record_type || null,
+      materialName: r.material_name || null,
+      batchNumber: r.batch_number || null,
+      issueCategory: r.issue_category || null,
+      reportedBy: r.reported_by || null,
       financialImpactUSD: Number(r.financial_impact_usd),
       linkedRcaId: r.linked_rca_id,
       linkedProjectId: r.linked_project_id,
@@ -1237,6 +1491,7 @@ export class CIService {
   }
 
   async listLosses(plantId?: string, category?: string, stage?: string, tenantId?: string): Promise<CILossEntity[]> {
+    await this.ensureLossColumns();
     let query = "SELECT * FROM ci_losses WHERE 1=1";
     const params: any[] = [];
     let idx = 1;
@@ -1264,28 +1519,53 @@ export class CIService {
   }
 
   async createLoss(data: Partial<CILossEntity>, userContext?: UserContext): Promise<CILossEntity> {
-    const seq = await pool.query("SELECT COUNT(*) FROM ci_losses");
-    const count = Number(seq.rows[0].count) + 1;
-    const newId = data.id || `LOSS-${String(count).padStart(2, "0")}`;
+    await this.ensureLossColumns();
+    const seq = await pool.query(
+      `SELECT COALESCE(MAX(CAST(SUBSTRING(id FROM 'LOSS-([0-9]+)') AS INTEGER)), 0) AS max_num FROM ci_losses WHERE id ~ '^LOSS-[0-9]+$'`
+    );
+    const nextNum = Number(seq.rows[0]?.max_num || 0) + 1;
+    const newId = data.id || `LOSS-${String(nextNum).padStart(2, "0")}`;
     const tId = isUuid(userContext?.tenantId) ? userContext!.tenantId : null;
+    const reportedBy = data.reportedBy || userContext?.userName || null;
 
     const res = await pool.query(
       `INSERT INTO ci_losses (
-        id, category, plant_id, line_id, asset_id, stage, event_name,
-        hours_lost, units_lost, financial_impact_usd, linked_rca_id,
-        linked_project_id, trend, date, tenant_id
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        id, category, plant_id, line_id, line_name, asset_id, asset_name, stage, event_name,
+        start_time, end_time, hours_lost, units_lost, rework_quantity,
+        input_quantity, actual_output, expected_output, record_type,
+        material_name, batch_number, issue_category, reported_by,
+        financial_impact_usd, linked_rca_id, linked_project_id, trend, date, tenant_id
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9,
+        $10, $11, $12, $13, $14,
+        $15, $16, $17, $18,
+        $19, $20, $21, $22,
+        $23, $24, $25, $26, $27, $28
+      )
       RETURNING *`,
       [
         newId,
         data.category || "Downtime Loss",
         data.plantId || userContext?.plantId || "PLT-01",
-        data.lineId || "LIN-01",
-        data.assetId || "AST-001",
+        data.lineId || "",
+        data.lineName || null,
+        data.assetId || "",
+        data.assetName || null,
         data.stage || "PACKAGING",
         data.eventName || "Loss Event",
+        data.startTime || null,
+        data.endTime || null,
         Number(data.hoursLost) || 0,
         Number(data.unitsLost) || 0,
+        Number(data.reworkQuantity) || 0,
+        data.inputQuantity != null && data.inputQuantity !== ("" as any) ? Number(data.inputQuantity) : null,
+        data.actualOutput != null && data.actualOutput !== ("" as any) ? Number(data.actualOutput) : null,
+        data.expectedOutput != null && data.expectedOutput !== ("" as any) ? Number(data.expectedOutput) : null,
+        data.recordType || null,
+        data.materialName || null,
+        data.batchNumber || null,
+        data.issueCategory || null,
+        reportedBy,
         Number(data.financialImpactUSD) || 0,
         data.linkedRcaId || null,
         data.linkedProjectId || null,
@@ -2045,6 +2325,39 @@ export class CIService {
     });
 
     return created;
+  }
+
+  async getResponsibleUsers(userContext?: UserContext) {
+    const params: any[] = [];
+    let tenantClause = "";
+    if (userContext?.tenantId) {
+      params.push(userContext.tenantId);
+      tenantClause = `AND u.tenant_id = $${params.length}`;
+    }
+
+    const res = await pool.query(
+      `SELECT u.id,
+              TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))) AS name,
+              u.email,
+              u.department,
+              COALESCE(MAX(r.name), '') AS role_name
+       FROM users u
+       LEFT JOIN user_roles ur ON ur."userId" = u.id
+       LEFT JOIN roles r ON r.id = ur."roleId"
+       WHERE UPPER(COALESCE(u.status, 'ACTIVE')) = 'ACTIVE'
+         ${tenantClause}
+       GROUP BY u.id, u.first_name, u.last_name, u.email, u.department
+       ORDER BY name ASC, u.email ASC`,
+      params
+    );
+
+    return res.rows.map((row) => ({
+      id: row.id,
+      name: row.name || row.email,
+      email: row.email,
+      department: row.department || "",
+      roleName: row.role_name || "",
+    }));
   }
 }
 

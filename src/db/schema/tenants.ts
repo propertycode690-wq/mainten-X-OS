@@ -20,6 +20,7 @@ export const plants = pgTable("plants", {
   state: varchar("state", { length: 100 }),
   country: varchar("country", { length: 100 }).default("India"),
   timezone: varchar("timezone", { length: 100 }).default("Asia/Kolkata").notNull(),
+  dailyCapacity: varchar("daily_capacity", { length: 100 }).default("350,000 Units/Day"),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

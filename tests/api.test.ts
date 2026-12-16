@@ -20,6 +20,43 @@ describe("MaintenX OS Backend Engine & API Test Suite", () => {
     expect(body.service).toBe("MaintenX OS Backend");
   });
 
+  it("rejects unauthenticated access to Admin, Master Admin, and Master Data APIs", async () => {
+    const app = await buildApp();
+    const responses = await Promise.all([
+      app.inject({ method: "GET", url: "/api/v1/admin/dashboard" }),
+      app.inject({ method: "GET", url: "/api/v1/master/dashboard" }),
+      app.inject({ method: "POST", url: "/api/v1/master-data/plants", payload: { name: "Unauthorized" } }),
+    ]);
+
+    expect(responses.map((response) => response.statusCode)).toEqual([401, 401, 401]);
+  });
+
+  it("rejects malformed and expired bearer tokens at the real API boundary", async () => {
+    const app = await buildApp();
+    const expired = app.jwt.sign({
+      userId: "00000000-0000-4000-8000-000000000001",
+      tenantId: "00000000-0000-4000-8000-000000000002",
+      role: "admin",
+      exp: Math.floor(Date.now() / 1000) - 60,
+    });
+
+    const responses = await Promise.all([
+      app.inject({
+        method: "GET",
+        url: "/api/v1/admin/dashboard",
+        headers: { authorization: "Bearer definitely-not-a-jwt" },
+      }),
+      app.inject({
+        method: "GET",
+        url: "/api/v1/admin/dashboard",
+        headers: { authorization: `Bearer ${expired}` },
+      }),
+    ]);
+
+    expect(responses.map((response) => response.statusCode)).toEqual([401, 401]);
+    await app.close();
+  });
+
   it("should calculate OEE accurately (Availability × Performance × Quality)", () => {
     const result = calculateOEE({
       plannedProductionMinutes: 480,
