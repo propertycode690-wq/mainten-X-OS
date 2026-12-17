@@ -1,26 +1,26 @@
 import { FastifyReply, FastifyRequest } from "fastify";
 import { productionService } from "./production.service.js";
 import { formatSuccess } from "../../shared/utils/responseFormatter.js";
-import { resolvePlantId } from "../../shared/utils/tenantContext.js";
+import { resolvePlantId, requireTenantId } from "../../shared/utils/tenantContext.js";
 import { recordRawMaterialConsumptionSchema, deductInventorySchema, evaluateCcpCheckSchema, recordBatchCcpCheckSchema } from "./production.schema.js";
 
 export class ProductionController {
   async getOrders(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const plantId = (request.query as any)?.plantId || await resolvePlantId(tenantId, (request as any).user?.plantId);
     const data = await productionService.listOrders(tenantId, plantId);
     return reply.send(formatSuccess(data));
   }
 
   async getOrderById(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.getOrderById(tenantId, request.params.id);
     return reply.send(formatSuccess(data));
   }
 
   async createOrder(request: FastifyRequest, reply: FastifyReply) {
     const body = request.body as any;
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const plantId = body.plantId || await resolvePlantId(tenantId, (request as any).user?.plantId);
     const userId = (request as any).user?.userId || (request as any).user?.id;
     const data = await productionService.createOrder(tenantId, plantId, body, userId);
@@ -29,7 +29,7 @@ export class ProductionController {
 
   async createProcessingOrder(request: FastifyRequest, reply: FastifyReply) {
     const body = request.body as any;
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const userId = (request as any).user?.userId || (request as any).user?.id;
     const data = await productionService.createProcessingOrder(tenantId, body, userId);
     return reply.status(201).send(formatSuccess(data, "Processing Order created successfully"));
@@ -37,21 +37,21 @@ export class ProductionController {
 
   async updateOrder(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
     const body = request.body as any;
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.updateOrder(tenantId, request.params.id, body);
     return reply.send(formatSuccess(data, "Production Order updated successfully"));
   }
 
   async updateOrderStatus(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
     const { status } = request.body as any;
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.updateOrderStatus(tenantId, request.params.id, status);
     return reply.send(formatSuccess(data, `Order status advanced to ${status}`));
   }
 
   async generateOrderFromSchedule(request: FastifyRequest, reply: FastifyReply) {
     const body = (request.body as any) || {};
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const userId = (request as any).user?.userId || (request as any).user?.id;
     const data = await productionService.generateOrderFromSchedule(tenantId, body.apsScheduleId || body.scheduleId, body, userId);
     return reply.status(201).send(formatSuccess(data, "Production Order generated from approved schedule"));
@@ -59,25 +59,25 @@ export class ProductionController {
 
   async recordOrderProductionOutput(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
     const body = (request.body as any) || {};
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.recordOrderProductionOutput(tenantId, request.params.id, body);
     return reply.send(formatSuccess(data, "Production output recorded"));
   }
 
   async deleteOrder(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.deleteOrder(tenantId, request.params.id);
     return reply.send(formatSuccess(data, "Order deleted successfully"));
   }
 
   async getOrderWorkflow(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.getOrderWorkflow(tenantId, request.params.id);
     return reply.send(formatSuccess(data));
   }
 
   async getRawMaterialAvailability(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const companyId = (request as any).user?.companyId || (request.headers["x-company-id"] as string);
     const plantId = (request.query as any)?.plantId || (request.headers["x-plant-id"] as string);
     const data = await productionService.checkRawMaterialAvailability(tenantId, request.params.id, companyId, plantId);
@@ -85,7 +85,7 @@ export class ProductionController {
   }
 
   async allocateRawMaterials(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const companyId = (request as any).user?.companyId || (request.headers["x-company-id"] as string);
     const plantId = (request.query as any)?.plantId || (request.headers["x-plant-id"] as string);
     const data = await productionService.allocateRawMaterials(tenantId, request.params.id, companyId, plantId);
@@ -93,13 +93,13 @@ export class ProductionController {
   }
 
   async getRawMaterialAllocations(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.getRawMaterialAllocations(tenantId, request.params.id);
     return reply.send(formatSuccess(data));
   }
 
   async reserveRawMaterials(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const companyId = (request as any).user?.companyId || (request.headers["x-company-id"] as string);
     const plantId = (request.query as any)?.plantId || (request.headers["x-plant-id"] as string);
     const data = await productionService.reserveRawMaterials(tenantId, request.params.id, companyId, plantId);
@@ -107,19 +107,19 @@ export class ProductionController {
   }
 
   async getRawMaterialReservations(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.getRawMaterialReservations(tenantId, request.params.id);
     return reply.send(formatSuccess(data));
   }
 
   async getBOMIngredients(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.getBOMIngredients(tenantId, request.params.id);
     return reply.send(formatSuccess(data));
   }
 
   async selectBOMIngredients(request: FastifyRequest<{ Params: { id: string }; Body?: { ingredients?: any[] } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const companyId = (request as any).user?.companyId || (request.headers["x-company-id"] as string);
     const plantId = (request.query as any)?.plantId || (request.headers["x-plant-id"] as string);
     const selectedItems = request.body?.ingredients;
@@ -128,7 +128,7 @@ export class ProductionController {
   }
 
   async recordRawMaterialConsumption(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const companyId = (request as any).user?.companyId || (request.headers["x-company-id"] as string);
     const plantId = (request.query as any)?.plantId || (request.headers["x-plant-id"] as string);
     const userId = (request as any).user?.userId || (request as any).user?.id || null;
@@ -152,7 +152,7 @@ export class ProductionController {
   }
 
   async getRawMaterialConsumption(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const companyId = (request as any).user?.companyId || (request.headers["x-company-id"] as string);
     const plantId = (request.query as any)?.plantId || (request.headers["x-plant-id"] as string);
     const data = await productionService.getRawMaterialConsumption(tenantId, request.params.id, companyId, plantId);
@@ -160,7 +160,7 @@ export class ProductionController {
   }
 
   async getRawMaterialConsumptionSummary(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const companyId = (request as any).user?.companyId || (request.headers["x-company-id"] as string);
     const plantId = (request.query as any)?.plantId || (request.headers["x-plant-id"] as string);
     const data = await productionService.getRawMaterialConsumption(tenantId, request.params.id, companyId, plantId);
@@ -168,7 +168,7 @@ export class ProductionController {
   }
 
   async getRawMaterialLots(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const rawMaterialId = (request.query as any)?.rawMaterialId || (request.query as any)?.skuId;
     const data = await productionService.getAvailableLotsForRawMaterial(tenantId, request.params.id, rawMaterialId);
     return reply.send(formatSuccess(data));
@@ -178,7 +178,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { id: string; consumptionId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const user = (request as any).user;
     const body = deductInventorySchema.parse(request.body || {});
     const companyId = body.companyId || user?.companyId || (request.headers["x-company-id"] as string);
@@ -197,7 +197,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const user = (request as any).user;
     const body = deductInventorySchema.parse(request.body || {});
     const companyId = body.companyId || user?.companyId || (request.headers["x-company-id"] as string);
@@ -215,7 +215,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.getInventoryTransactionsForOrder(tenantId, request.params.id);
     return reply.send(formatSuccess(data));
   }
@@ -224,7 +224,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { id: string }; Querystring: { materialId?: string; rawMaterialId?: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const user = (request as any).user;
     const materialId = request.query?.materialId || request.query?.rawMaterialId || null;
     const companyId = (request.query as any)?.companyId || (request.headers["x-company-id"] as string) || user?.companyId || null;
@@ -238,19 +238,19 @@ export class ProductionController {
   }
 
   async executeProcessingWorkflow(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.executeProcessingWorkflow(tenantId, request.params.id);
     return reply.send(formatSuccess(data, data.message));
   }
 
   async executePackagingWorkflow(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.executePackagingWorkflow(tenantId, request.params.id);
     return reply.send(formatSuccess(data, data.message));
   }
 
   async getChildOrders(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await productionService.getChildOrders(tenantId, request.params.id);
     return reply.send(formatSuccess(data));
   }
@@ -268,15 +268,15 @@ export class ProductionController {
 
   async verifyLot(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
     const { lotNo } = request.body as any;
-    const data = await productionService.verifyLot(request.params.id, lotNo || "LOT-2026-9901");
+    const data = await productionService.verifyLot(request.user.tenantId, request.params.id, lotNo);
     return reply.send(formatSuccess(data));
   }
 
   async completeBatch(request: FastifyRequest<{ Params: { id?: string; batchId?: string } }>, reply: FastifyReply) {
-    const batchId = request.params.id || request.params.batchId;
+    const batchId = String(request.params.id || request.params.batchId || "");
     const body = request.body as any;
     const user = (request as any).user;
-    const tenantId = user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId(user?.tenantId);
     const data = await productionService.completeProcessingBatch(tenantId, batchId, body, {
       userId: user?.userId || user?.id,
       userName: user?.name,
@@ -288,8 +288,8 @@ export class ProductionController {
   }
 
   async qaReleaseBatch(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const data = await productionService.qaRelease(request.params.id);
-    return reply.send(formatSuccess(data, "Batch released for QA"));
+    const data = await productionService.qaRelease(request.user.tenantId, request.params.id, request.body || {}, request.user as any, request.ip);
+    return reply.send(formatSuccess(data, "QA disposition recorded"));
   }
 
   async recordOperatorEntry(request: FastifyRequest, reply: FastifyReply) {
@@ -369,7 +369,7 @@ export class ProductionController {
   }
 
   async generateProcessingBatchSteps(request: FastifyRequest<{ Params: { batchId: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const body = (request.body as any) || {};
     const companyId = body.companyId || (request.query as any)?.companyId || (request as any).user?.companyId;
@@ -379,7 +379,7 @@ export class ProductionController {
   }
 
   async getProcessingBatchSteps(request: FastifyRequest<{ Params: { batchId: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const companyId = (request.query as any)?.companyId || (request as any).user?.companyId;
     const plantId = (request.query as any)?.plantId || (request as any).user?.plantId;
@@ -388,7 +388,7 @@ export class ProductionController {
   }
 
   async startRecipeExecution(request: FastifyRequest<{ Params: { batchId: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const body = (request.body as any) || {};
     const companyId = body.companyId || (request.query as any)?.companyId || (request as any).user?.companyId;
@@ -398,7 +398,7 @@ export class ProductionController {
   }
 
   async getRecipeExecution(request: FastifyRequest<{ Params: { batchId: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const companyId = (request.query as any)?.companyId || (request as any).user?.companyId;
     const plantId = (request.query as any)?.plantId || (request as any).user?.plantId;
@@ -407,7 +407,7 @@ export class ProductionController {
   }
 
   async recordBatchWeighing(request: FastifyRequest<{ Params: { batchId: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const body = (request.body as any) || {};
     const user = (request as any).user;
@@ -428,7 +428,7 @@ export class ProductionController {
   }
 
   async getBatchWeighings(request: FastifyRequest<{ Params: { batchId: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
@@ -441,7 +441,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string; stepId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const stepId = request.params.stepId;
     const body = (request.body as any) || {};
@@ -468,7 +468,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string; stepId?: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const stepId = request.params.stepId || (request.query as any)?.stepId;
     const user = (request as any).user;
@@ -486,7 +486,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string; stepId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const stepId = request.params.stepId;
     const body = (request.body as any) || {};
@@ -514,7 +514,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string; stepId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const stepId = request.params.stepId;
     const body = (request.body as any) || {};
@@ -542,7 +542,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string; stepId?: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const stepId = request.params.stepId || (request.query as any)?.stepId;
     const user = (request as any).user;
@@ -573,7 +573,7 @@ export class ProductionController {
     }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const body = request.body || {};
     const user = (request as any).user;
@@ -600,7 +600,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
@@ -631,7 +631,7 @@ export class ProductionController {
     }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const body = request.body || {};
     const user = (request as any).user;
@@ -659,7 +659,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
@@ -694,7 +694,7 @@ export class ProductionController {
     }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const body = request.body || {};
     const user = (request as any).user;
@@ -722,7 +722,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
@@ -759,7 +759,7 @@ export class ProductionController {
     }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const body = request.body || {};
     const user = (request as any).user;
@@ -787,7 +787,7 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const batchId = request.params.batchId || (request.params as any).id;
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
@@ -805,8 +805,8 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId?: string; id?: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-    const batchId = request.params.batchId || request.params.id;
+    const tenantId = requireTenantId((request as any).user?.tenantId);
+    const batchId = String(request.params.batchId || request.params.id || "");
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
     const plantId = (request.query as any)?.plantId || user?.plantId;
@@ -822,8 +822,8 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId?: string; id?: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-    const batchId = request.params.batchId || request.params.id;
+    const tenantId = requireTenantId((request as any).user?.tenantId);
+    const batchId = String(request.params.batchId || request.params.id || "");
     const body = (request.body as any) || {};
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
@@ -851,8 +851,8 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId?: string; id?: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-    const batchId = request.params.batchId || request.params.id;
+    const tenantId = requireTenantId((request as any).user?.tenantId);
+    const batchId = String(request.params.batchId || request.params.id || "");
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
     const plantId = (request.query as any)?.plantId || user?.plantId;
@@ -871,8 +871,8 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId?: string; id?: string; checkId: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-    const batchId = request.params.batchId || request.params.id;
+    const tenantId = requireTenantId((request as any).user?.tenantId);
+    const batchId = String(request.params.batchId || request.params.id || "");
     const { checkId } = request.params;
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
@@ -901,8 +901,8 @@ export class ProductionController {
     request: FastifyRequest<{ Params: { batchId?: string; id?: string } }>,
     reply: FastifyReply
   ) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0f63be8b-52aa-4e6b-ab83-1d5477328262";
-    const batchId = request.params.batchId || request.params.id;
+    const tenantId = requireTenantId((request as any).user?.tenantId);
+    const batchId = String(request.params.batchId || request.params.id || "");
     const user = (request as any).user;
     const companyId = (request.query as any)?.companyId || user?.companyId;
     const plantId = (request.query as any)?.plantId || user?.plantId;

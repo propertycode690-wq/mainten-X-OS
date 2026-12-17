@@ -80,6 +80,30 @@ export class MasterDataController {
   }
 
   // ==========================================
+  // SHIFTS (Company Admin: Production Lines & Shifts)
+  // ==========================================
+  async getShifts(request: FastifyRequest, reply: FastifyReply) {
+    const { plantId } = (request.query as any) || {};
+    const data = await masterDataService.listShifts(request.user?.tenantId, plantId);
+    return reply.send(formatSuccess(data));
+  }
+
+  async createShift(request: FastifyRequest, reply: FastifyReply) {
+    const data = await masterDataService.createShift(request.user?.tenantId, request.body);
+    return reply.status(201).send(formatSuccess(data, "Shift created successfully"));
+  }
+
+  async updateShift(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const data = await masterDataService.updateShift(request.user?.tenantId, request.params.id, request.body);
+    return reply.send(formatSuccess(data, "Shift updated successfully"));
+  }
+
+  async deleteShift(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const data = await masterDataService.deleteShift(request.user?.tenantId, request.params.id);
+    return reply.send(formatSuccess(data, "Shift deleted successfully"));
+  }
+
+  // ==========================================
   // PRODUCTION LINES
   // ==========================================
   async getLines(request: FastifyRequest<{ Querystring: { plantId?: string } }>, reply: FastifyReply) {

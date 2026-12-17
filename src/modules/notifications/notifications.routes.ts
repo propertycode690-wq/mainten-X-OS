@@ -8,7 +8,7 @@ import { customerOrders } from "../../db/schema/planning.js";
 import { eq, desc, and, inArray, gte } from "drizzle-orm";
 import { formatSuccess } from "../../shared/utils/responseFormatter.js";
 import { authenticate } from "../../middleware/authenticate.js";
-import { isValidUuid } from "../../shared/utils/tenantContext.js";
+import { isValidUuid, requireTenantId } from "../../shared/utils/tenantContext.js";
 
 // -------------------------------------------------------------------
 // Sync real events from all domain tables into the notifications table.
@@ -109,7 +109,7 @@ async function syncCrossModuleNotifications(tenantId: string): Promise<void> {
 // -------------------------------------------------------------------
 export class NotificationsController {
   async list(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = isValidUuid(request.user.tenantId) ? request.user.tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId(request.user.tenantId);
     await syncCrossModuleNotifications(tenantId);
     const data = await db.select().from(notifications).where(eq(notifications.tenantId, tenantId)).orderBy(desc(notifications.createdAt)).limit(50);
     return reply.send(formatSuccess(data));
@@ -121,7 +121,7 @@ export class NotificationsController {
   }
 
   async markAllAsRead(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = isValidUuid(request.user.tenantId) ? request.user.tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId(request.user.tenantId);
     try { await db.update(notifications).set({ isRead: true }).where(eq(notifications.tenantId, tenantId)); } catch { /* ignore */ }
     return reply.send(formatSuccess({ markedAllRead: true }));
   }
@@ -132,7 +132,7 @@ export class NotificationsController {
   }
 
   async clearAll(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = isValidUuid(request.user.tenantId) ? request.user.tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId(request.user.tenantId);
     try { await db.delete(notifications).where(eq(notifications.tenantId, tenantId)); } catch { /* ignore */ }
     return reply.send(formatSuccess({ clearedAll: true }));
   }

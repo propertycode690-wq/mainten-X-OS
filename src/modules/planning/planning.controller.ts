@@ -21,13 +21,13 @@ import {
   updateSafetyStockPolicySchema,
 } from "./planning.schema.js";
 import { formatSuccess } from "../../shared/utils/responseFormatter.js";
-import { resolvePlantId, isValidUuid } from "../../shared/utils/tenantContext.js";
+import { resolvePlantId, isValidUuid, requireTenantId } from "../../shared/utils/tenantContext.js";
 
 export class PlanningController {
   // Demand Orders
   async getCustomerOrders(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user || {};
-    const tenantId = (user.tenantId && isValidUuid(user.tenantId)) ? user.tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId(user.tenantId);
     const plantId = await resolvePlantId(tenantId, user.plantId);
     const data = await planningService.listCustomerOrders(tenantId, plantId);
     return reply.send(formatSuccess(data));
@@ -54,7 +54,7 @@ export class PlanningController {
   // Forecasts & Overrides
   async getForecasts(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user || {};
-    const tenantId = (user.tenantId && isValidUuid(user.tenantId)) ? user.tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId(user.tenantId);
     const data = await planningService.listForecasts(tenantId, user.plantId);
     return reply.send(formatSuccess(data));
   }
@@ -543,13 +543,13 @@ export class PlanningController {
 
   async createProcessingBatch(request: FastifyRequest, reply: FastifyReply) {
     const body = (request.body as any) || {};
-    const data = await planningService.createProcessingBatch(request.user.tenantId, request.user.plantId || "83c90534-4761-495c-b2bf-6a61de2260c4", body);
+    const data = await planningService.createProcessingBatch(request.user.tenantId, request.user.plantId || null, body);
     return reply.status(201).send(formatSuccess(data, data.message));
   }
 
   async linkBatchToPackagingOrder(request: FastifyRequest, reply: FastifyReply) {
     const body = (request.body as any) || {};
-    const data = await planningService.linkBatchToPackagingOrder(body.batchId, body.productionOrderId);
+    const data = await planningService.linkBatchToPackagingOrder(request.user.tenantId, body.batchId, body.productionOrderId);
     return reply.send(formatSuccess(data, data.message));
   }
 }

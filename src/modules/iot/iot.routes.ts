@@ -39,41 +39,43 @@ export async function iotRoutes(fastify: FastifyInstance) {
     }
   );
 
-  // 3. Latest Telemetry Snapshot
-  fastify.get(
-    "/telemetry/latest",
-    {
-      schema: {
-        tags: ["Industrial IoT & Telemetry"],
-        summary: "Get Latest Normalized Telemetry Snapshot for Shopfloor Machines",
-      },
-    },
-    iotController.getLatest.bind(iotController)
-  );
+  // 3–5. Authenticated Telemetry Queries & Gateways
+  fastify.register(async (authReadScope) => {
+    authReadScope.addHook("preHandler", authenticate);
 
-  // 4. Telemetry Historical Log
-  fastify.get(
-    "/telemetry/history/:assetCode",
-    {
-      schema: {
-        tags: ["Industrial IoT & Telemetry"],
-        summary: "Query Historical Telemetry Logs for Specific Asset",
+    authReadScope.get(
+      "/telemetry/latest",
+      {
+        schema: {
+          tags: ["Industrial IoT & Telemetry"],
+          summary: "Get Latest Normalized Telemetry Snapshot for Shopfloor Machines",
+        },
       },
-    },
-    iotController.getHistory.bind(iotController)
-  );
+      iotController.getLatest.bind(iotController)
+    );
 
-  // 5. Configured Edge Gateways List
-  fastify.get(
-    "/gateways",
-    {
-      schema: {
-        tags: ["Industrial IoT & Telemetry"],
-        summary: "List Configured Industrial Edge Gateways and Brokers",
+    authReadScope.get(
+      "/telemetry/history/:assetCode",
+      {
+        schema: {
+          tags: ["Industrial IoT & Telemetry"],
+          summary: "Query Historical Telemetry Logs for Specific Asset",
+        },
       },
-    },
-    iotController.getGateways.bind(iotController)
-  );
+      iotController.getHistory.bind(iotController)
+    );
+
+    authReadScope.get(
+      "/gateways",
+      {
+        schema: {
+          tags: ["Industrial IoT & Telemetry"],
+          summary: "List Configured Industrial Edge Gateways and Brokers",
+        },
+      },
+      iotController.getGateways.bind(iotController)
+    );
+  });
 
   // 6. Simulator Control Endpoints (Authenticated)
   fastify.register(async (authScope) => {

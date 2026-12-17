@@ -11,8 +11,8 @@ import { users } from "../../db/schema/users.js";
 import { inArray } from "drizzle-orm";
 import { notifications } from "../../db/schema/common.js";
 import { calculateOEE } from "../../shared/engines/oeeEngine.js";
-import { isValidUuid } from "../../shared/utils/tenantContext.js";
-import { NotFoundError } from "../../shared/errors/AppError.js";
+import { isValidUuid, requireTenantId } from "../../shared/utils/tenantContext.js";
+import { NotFoundError, ValidationError } from "../../shared/errors/AppError.js";
 import { eq, and, or, sql, desc, asc, isNull } from "drizzle-orm";
 
 let inMemoryExecutivePlants = [
@@ -120,7 +120,7 @@ export class ExecutiveService {
    */
   async ensureExecutiveDataSeeded(tenantId: string, plantId?: string) {
     try {
-      let resolvedTenantId = isValidUuid(tenantId) ? tenantId : "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
+      let resolvedTenantId = requireTenantId(tenantId);
       let [t] = await db.select().from(tenants).where(eq(tenants.id, resolvedTenantId)).limit(1);
       if (!t) {
         const [firstT] = await db.select().from(tenants).limit(1);
@@ -438,7 +438,7 @@ export class ExecutiveService {
     await this.ensureExecutiveDataSeeded(tenantId, plantId);
 
     const isAllPlants = !plantId || plantId === "ALL" || !isValidUuid(plantId);
-    let resolvedTenantId = isValidUuid(tenantId) ? tenantId : "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
+    let resolvedTenantId = requireTenantId(tenantId);
 
     const [t] = await db.select().from(tenants).where(eq(tenants.id, resolvedTenantId)).limit(1);
     if (!t) {
@@ -872,7 +872,7 @@ export class ExecutiveService {
   }
 
   async getMultiPlantKpis(tenantId: string) {
-    let resolvedTenantId = isValidUuid(tenantId) ? tenantId : "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
+    let resolvedTenantId = requireTenantId(tenantId);
 
     const dbPlants = await db.select().from(plants).where(eq(plants.tenantId, resolvedTenantId));
 
@@ -978,7 +978,10 @@ export class ExecutiveService {
    * =========================================================================
    */
   async calculateActualProductionCost(tenantId: string, batchNumberOrId: string) {
-    const isTenantValid = isValidUuid(tenantId);
+    // Costing is always computed inside the caller's organization (never across tenants).
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required for production costing.");
+    const isTenantValid = true;
+    const resolvedTenantId = tenantId;
 
     // 1. Fetch target batch from PostgreSQL
     const batchQuery = isTenantValid
@@ -1033,7 +1036,7 @@ export class ExecutiveService {
       const [po] = await db
         .select()
         .from(productionOrders)
-        .where(eq(productionOrders.id, targetBatch.productionOrderId))
+        .where(and(eq(productionOrders.id, targetBatch.productionOrderId), eq(productionOrders.tenantId, resolvedTenantId)))
         .limit(1);
       prodOrder = po;
     }
@@ -1045,7 +1048,7 @@ export class ExecutiveService {
     // 2. Fetch Master SKU
     let targetSku: any = null;
     if (targetBatch.skuId) {
-      const [s] = await db.select().from(skus).where(eq(skus.id, targetBatch.skuId)).limit(1);
+      const [s] = await db.select().from(skus).where(and(eq(skus.id, targetBatch.skuId), eq(skus.tenantId, resolvedTenantId))).limit(1);
       targetSku = s;
     }
 
@@ -1064,7 +1067,7 @@ export class ExecutiveService {
     let packagingMaterialCost = 0;
 
     const allBoms = targetSku
-      ? await db.select().from(boms).where(eq(boms.skuId, targetSku.id))
+      ? await db.select().from(boms).where(and(eq(boms.skuId, targetSku.id), eq(boms.tenantId, resolvedTenantId)))
       : [];
     const activeBom = allBoms.find(b => b.status === "ACTIVE" || b.isDefault) || allBoms[0];
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { db, pool } from "../../config/database.js";
 import { qualityHolds, ccpChecks, preopChecks, qaReleaseQueue, qaAuditTrail, batchQualityReviews } from "../../db/schema/quality.js";
 import { workOrders } from "../../db/schema/maintenance.js";
@@ -10,10 +11,10 @@ import { exceptions, shiftApprovals, documents, notifications } from "../../db/s
 import { pmShiftHandoffs, pmHbLogs, pmRecoveryPlans, pmExceptions } from "../../db/schema/plantManager.js";
 import { users } from "../../db/schema/users.js";
 import { calculateOEE } from "../../shared/engines/oeeEngine.js";
-import { isValidUuid } from "../../shared/utils/tenantContext.js";
+import { isValidUuid, requireTenantId, requirePlantRef, resolvePlantId } from "../../shared/utils/tenantContext.js";
 import { notifyHandoff } from "../../shared/utils/notifyHandoff.js";
 import { authService } from "../auth/auth.service.js";
-import { UnauthorizedError, BusinessRuleError } from "../../shared/errors/AppError.js";
+import { UnauthorizedError, BusinessRuleError, ValidationError, NotFoundError } from "../../shared/errors/AppError.js";
 import { eq, and, or, inArray, ilike, desc, asc, sql } from "drizzle-orm";
 
 function formatRelativeTime(dateInput: any): string {
@@ -31,36 +32,29 @@ function formatRelativeTime(dateInput: any): string {
 }
 
 async function resolveValidTenantAndPlant(tenantId?: string | null, plantId?: string | null) {
-  let validTenant = "5bce8458-909a-4dd2-b221-614c32ac7c89";
-  let validPlant = "83c90534-4761-495c-b2bf-6a61de2260c4";
+  // Strict: the caller's own organization only. The previous version silently fell back to a fixed demo
+  // tenant / plant (and accepted any company's plant), which leaked and wrote data across companies.
+  if (!tenantId || !isValidUuid(tenantId)) {
+    throw new ValidationError("Organization context is required.");
+  }
+  const checkT: any = await db.execute(sql`SELECT id FROM public.tenants WHERE id = ${tenantId} LIMIT 1`);
+  const tRows = (checkT as any)?.rows || (Array.isArray(checkT) ? checkT : []);
+  if (!tRows?.[0]?.id) throw new ValidationError("Organization not found.");
+  const validTenant: string = tRows[0].id;
 
-  try {
-    if (tenantId && isValidUuid(tenantId)) {
-      const checkT: any = await db.execute(sql`SELECT id FROM public.tenants WHERE id = ${tenantId} LIMIT 1`);
-      const tRows = (checkT as any)?.rows || (Array.isArray(checkT) ? checkT : []);
-      if (tRows?.[0]?.id) {
-        validTenant = tRows[0].id;
-      }
-    }
-  } catch(e) {}
+  let validPlant: string | null = null;
+  if (plantId && isValidUuid(plantId)) {
+    const checkP: any = await db.execute(sql`SELECT id FROM public.plants WHERE id = ${plantId} AND tenant_id = ${validTenant} LIMIT 1`);
+    const pRows = (checkP as any)?.rows || (Array.isArray(checkP) ? checkP : []);
+    if (!pRows?.[0]?.id) throw new ValidationError("Selected plant does not belong to your organization.");
+    validPlant = pRows[0].id;
+  } else {
+    const checkP2: any = await db.execute(sql`SELECT id FROM public.plants WHERE tenant_id = ${validTenant} ORDER BY created_at ASC LIMIT 1`);
+    const pRows2 = (checkP2 as any)?.rows || (Array.isArray(checkP2) ? checkP2 : []);
+    validPlant = pRows2?.[0]?.id || null;
+  }
 
-  try {
-    if (plantId && isValidUuid(plantId)) {
-      const checkP: any = await db.execute(sql`SELECT id FROM public.plants WHERE id = ${plantId} LIMIT 1`);
-      const pRows = (checkP as any)?.rows || (Array.isArray(checkP) ? checkP : []);
-      if (pRows?.[0]?.id) {
-        validPlant = pRows[0].id;
-      }
-    } else {
-      const checkP2: any = await db.execute(sql`SELECT id FROM public.plants WHERE tenant_id = ${validTenant} LIMIT 1`);
-      const pRows2 = (checkP2 as any)?.rows || (Array.isArray(checkP2) ? checkP2 : []);
-      if (pRows2?.[0]?.id) {
-        validPlant = pRows2[0].id;
-      }
-    }
-  } catch(e) {}
-
-  return { validTenant, validPlant };
+  return { validTenant, validPlant: validPlant as string };
 }
 
 async function createLiveNotification(payload: {
@@ -531,7 +525,7 @@ export class DashboardsService {
 
   async getHbLogs(tenantId: string) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
       const rows = await db
         .select()
         .from(pmHbLogs)
@@ -582,7 +576,7 @@ export class DashboardsService {
 
   async saveHbRecord(tenantId: string, payload: { hour: string; target: number; actual: number; lossDriver?: string; notes?: string }) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
       const target = Number(payload.target) || 3000;
       const actual = Number(payload.actual) || 0;
       const variance = actual - target;
@@ -679,7 +673,7 @@ export class DashboardsService {
   }
 
   async recalculateCatchUp(tenantId: string, payload: { lineId?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const rows = await db.select().from(pmHbLogs).where(eq(pmHbLogs.tenantId, validTenant));
     const totalTarget = rows.reduce((s, l) => s + (l.targetUnits || 0), 0);
     const totalActual = rows.reduce((s, l) => s + (l.actualUnits || 0), 0);
@@ -697,7 +691,7 @@ export class DashboardsService {
   }
 
   async bulkReconcileShift(tenantId: string, payload: { lineId?: string; submittedBy?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const rows = await db.select().from(pmHbLogs).where(eq(pmHbLogs.tenantId, validTenant));
     const totalTarget = rows.reduce((s, l) => s + (l.targetUnits || 0), 0);
     const totalActual = rows.reduce((s, l) => s + (l.actualUnits || 0), 0);
@@ -736,7 +730,7 @@ export class DashboardsService {
   // ─── DOWNTIME & LOSS (RCA 2.0) ───────────────────────────────────────────────
 
   async getDowntimeLogs(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const rows = await db
         .select()
@@ -802,13 +796,14 @@ export class DashboardsService {
   }
 
   async logBreakdown(tenantId: string, payload: { assetName: string; assetId?: string; failureCategory: string; symptom: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       // Find default plant & line
       const [plantRow] = await db.select().from(plants).where(eq(plants.tenantId, validTenant)).limit(1);
       const [lineRow] = await db.select().from(productionLines).where(eq(productionLines.tenantId, validTenant)).limit(1);
-      const defaultPlantId = plantRow?.id || "bead41e2-b735-41b8-bd00-bdba1682fb6a";
-      const defaultLineId = lineRow?.id || "f6700749-b839-4730-9bcb-4ff22decfd6c";
+      const defaultPlantId = requirePlantRef(plantRow?.id);
+      if (!lineRow?.id) throw new ValidationError("No production line is configured for this company.");
+      const defaultLineId: string = lineRow.id;
 
       // Find asset
       const allAssets = await db.select().from(assets).where(eq(assets.tenantId, validTenant));
@@ -817,7 +812,11 @@ export class DashboardsService {
         (payload.assetId && a.assetCode === payload.assetId) ||
         (payload.assetName && a.name.toLowerCase().includes(payload.assetName.toLowerCase())) ||
         (payload.assetName && payload.assetName.toLowerCase().includes(a.name.toLowerCase()))
-      ) || allAssets[0];
+      );
+      // Never attribute a breakdown to an arbitrary asset.
+      if ((payload.assetId || payload.assetName) && !matchedAsset) {
+        throw new ValidationError(`Asset "${payload.assetId || payload.assetName}" was not found for this company.`);
+      }
 
       const [created] = await db
         .insert(downtimeLogs)
@@ -866,12 +865,12 @@ export class DashboardsService {
       };
     } catch (err: any) {
       console.error("[logBreakdown] Error inserting into PostgreSQL:", err.message);
-      throw new Error(`Failed to log breakdown in database: ${err.message}`);
+      throw err;
     }
   }
 
   async acknowledgeDowntime(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       if (isValidUuid(id)) {
         await db
@@ -900,10 +899,10 @@ export class DashboardsService {
   }
 
   async dispatchTech(tenantId: string, id: string, payload: { assetName?: string; failureCategory?: string; symptom?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const [plantRow] = await db.select().from(plants).where(eq(plants.tenantId, validTenant)).limit(1);
-      const defaultPlantId = plantRow?.id || "bead41e2-b735-41b8-bd00-bdba1682fb6a";
+      const defaultPlantId = requirePlantRef(plantRow?.id);
 
       const allAssets = await db.select().from(assets).where(eq(assets.tenantId, validTenant));
       const matchedAsset = allAssets.find(a =>
@@ -973,7 +972,7 @@ export class DashboardsService {
   }
 
   async resolveDowntime(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       if (isValidUuid(id)) {
         await db
@@ -996,7 +995,7 @@ export class DashboardsService {
   }
 
   async deleteDowntimeLog(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       if (isValidUuid(id)) {
         await db
@@ -1073,7 +1072,7 @@ export class DashboardsService {
   }
 
   async getChangeoverStatus(tenantId: string, targetSkuId?: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const skusRes = await db.execute(sql`SELECT id, sku_code, name, category FROM skus WHERE tenant_id = ${validTenant}`);
       const ordersRes = await db.execute(sql`SELECT id, order_number, sku_id, status FROM production_orders WHERE tenant_id = ${validTenant}`);
@@ -1114,7 +1113,7 @@ export class DashboardsService {
   }
 
   async startChangeover(tenantId: string, payload: { lineId?: string; targetSkuId?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     this.changeoverSession.active = true;
     this.changeoverSession.activeStep = 0;
     this.changeoverSession.startedAt = new Date().toISOString();
@@ -1160,7 +1159,7 @@ export class DashboardsService {
   }
 
   async finishChangeover(tenantId: string, payload: { lineId?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const finishedAt = new Date().toISOString();
 
     try {
@@ -1192,7 +1191,7 @@ export class DashboardsService {
   }
 
   async logChangeoverDelay(tenantId: string, payload: { exceededMins: number; reason: string; stepName?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
 
     try {
       await db.insert(notifications).values({
@@ -1224,18 +1223,51 @@ export class DashboardsService {
   // ─── PLANT MANAGER COMMAND CENTER ───────────────────────────────────────────
 
   async getPlantManagerCommandCenter(tenantId: string, plantId?: string) {
+    const hasTenant = typeof tenantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId.trim());
+    if (!hasTenant) {
+      return {
+        plantCode: plantId || "PLT-01",
+        plantStatus: "LIVE",
+        hbSummary: {
+          processing: { target: 0, actual: 0, variance: 0, recoveryPace: "0 units/hr", eodProjection: 0, status: "Idle" },
+          packaging: { target: 0, actual: 0, variance: 0, recoveryPace: "0 units/hr", eodProjection: 0, status: "Idle" },
+          total: { target: 0, actual: 0, netVariance: 0, shiftPacing: "0.0% Shift Pace", eodProjection: 0, status: "Idle" },
+        },
+        pillars: {
+          hbPacing: { value: "0", unit: "/ 0 units", trend: "0 units logged in DB", status: "neutral" },
+          oeeScore: { value: "0.0%", unit: "Overall", trend: "A: 0% • P: 0% • Q: 0%", status: "neutral" },
+          productionOutput: { value: "0", unit: "Units Produced", trend: "0 units produced in DB", status: "neutral" },
+          qualityYield: { value: "0.0%", unit: "Pass Rate", trend: "0 active lot holds in DB", status: "neutral" },
+          labourStaffing: { value: "0%", unit: "0 / 0 Present", trend: "0 Active Staff in DB", status: "neutral" },
+          maintenanceMtbf: { value: "0.0", unit: "hrs MTBF", trend: "0 Active Work Orders in DB", status: "neutral" },
+          materialStockHealth: { value: "0 Lots", unit: "Active Lots", trend: "0 Stockout Alerts", status: "neutral" },
+          scheduleRecovery: { value: "On Schedule", unit: "Shift Status", trend: "No active schedule", status: "neutral" },
+          riskRadar: { value: "Low / Guarded", unit: "Risk Level", trend: "0 P1 Exceptions in DB", status: "positive" },
+        },
+        hourlyLedger: [],
+        processingMachines: [],
+        packagingMachines: [],
+        holdingTanks: [],
+        processingExceptions: [],
+        packagingExceptions: [],
+        recentExceptions: [],
+        lineStatuses: [],
+        todayLossSummary: { scrapUnits: 0, downtimeMins: 0 },
+      };
+    }
+
     const client = await pool.connect();
     try {
-      // 1. Fetch live Hour-by-Hour pitch logs with stage
+      // 1. Fetch live Hour-by-Hour pitch logs with stage (tenant-scoped)
       const hbRes = await client.query(
         `SELECT pitch_id as "pitchId", hour_window as "hour", target_units as "target", actual_units as "actual",
                 delta, cumulative_delta as "cumulativeDelta", stage, variance_reason as "reason",
                 corrective_action as "action",
                 CASE WHEN delta >= 0 THEN 'Ahead' ELSE 'Behind' END as status
          FROM pm_hb_logs
-         WHERE plant_id = $1 OR $1 IS NULL
+         WHERE tenant_id = $1 AND (plant_id = $2 OR $2 IS NULL)
          ORDER BY id ASC;`,
-        [plantId || 'PLT-01']
+        [tenantId, plantId || null]
       );
 
       const hourlyLedger = hbRes.rows.map((r: any) => ({
@@ -1292,7 +1324,7 @@ export class DashboardsService {
         },
       };
 
-      // 2. Machine Telemetry partitioned by Processing Hall and Packaging Lines
+      // 2. Machine Telemetry partitioned by Processing Hall and Packaging Lines (tenant-scoped)
       const teleRowsRes = await client.query(
         `SELECT id, machine_code as "machineCode", name, line_id as "lineId", stage, status,
                 speed_bph as "speedBph", rated_speed_bph as "ratedSpeedBph",
@@ -1301,24 +1333,26 @@ export class DashboardsService {
                 efficiency_percent as "efficiencyPercent", current_order as "currentOrder",
                 operator, process_parameters as "processParameters", updated_at as "updatedAt"
          FROM pm_machine_telemetry
-         WHERE plant_id = $1 OR $1 IS NULL
+         WHERE tenant_id = $1 AND (plant_id = $2 OR $2 IS NULL)
          ORDER BY id ASC;`,
-        [plantId || 'PLT-01']
+        [tenantId, plantId || null]
       );
       const processingMachines = teleRowsRes.rows.filter((m: any) => (m.stage || '').toUpperCase() === 'PROCESSING');
       const packagingMachines = teleRowsRes.rows.filter((m: any) => (m.stage || '').toUpperCase() !== 'PROCESSING');
 
-      // 3. Holding Tanks & WIP Buffers
+      // 3. Holding Tanks & WIP Buffers (tenant-scoped)
       const tankRes = await client.query(
         `SELECT id, resource_id as "resourceId", resource_code as "resourceCode", name,
                 resource_type as "resourceType", zone, total_capacity as "totalCapacity",
                 capacity_unit as "capacityUnit", capacity, current_occupancy as "currentOccupancy",
                 temperature_zone as "temperatureZone", status, updated_at as "updatedAt"
          FROM storage_resources
-         WHERE resource_type ILIKE '%tank%' OR resource_type ILIKE '%silo%' OR resource_type ILIKE '%buffer%'
-            OR zone ILIKE '%tank%' OR zone ILIKE '%processing%' OR zone ILIKE '%wip%'
-            OR name ILIKE '%tank%' OR name ILIKE '%silo%' OR name ILIKE '%buffer%'
-         ORDER BY resource_code ASC;`
+         WHERE tenant_id = $1
+           AND (resource_type ILIKE '%tank%' OR resource_type ILIKE '%silo%' OR resource_type ILIKE '%buffer%'
+             OR zone ILIKE '%tank%' OR zone ILIKE '%processing%' OR zone ILIKE '%wip%'
+             OR name ILIKE '%tank%' OR name ILIKE '%silo%' OR name ILIKE '%buffer%')
+         ORDER BY resource_code ASC;`,
+        [tenantId]
       );
       const holdingTanks = tankRes.rows.map((t: any) => ({
         ...t,
@@ -1327,26 +1361,26 @@ export class DashboardsService {
         activeLot: null,
       }));
 
-      // 4. Telemetry and OEE summary from DB
+      // 4. Telemetry and OEE summary from DB (tenant-scoped)
       const teleRes = await client.query(
         `SELECT count(*) as total,
                 COALESCE(avg(efficiency_percent), 0) as avg_eff,
                 COALESCE(sum(produced_count), 0) as total_produced,
                 COALESCE(sum(scrap_count), 0) as total_scrap
-         FROM pm_machine_telemetry WHERE plant_id = $1 OR $1 IS NULL;`,
-        [plantId || 'PLT-01']
+         FROM pm_machine_telemetry WHERE tenant_id = $1 AND (plant_id = $2 OR $2 IS NULL);`,
+        [tenantId, plantId || null]
       );
       const tele = teleRes.rows[0];
 
-      // Exceptions categorized by stage
+      // Exceptions categorized by stage (tenant-scoped)
       const exDetailRes = await client.query(
         `SELECT id, title, stage, severity, category, asset_or_order as "assetOrOrder",
                 impact_description as "impactDescription", owner, escalation_level as "escalationLevel",
                 status, created_at as "createdAt"
          FROM pm_exceptions
-         WHERE (plant_id = $1 OR $1 IS NULL) AND status != 'Resolved'
+         WHERE tenant_id = $1 AND (plant_id = $2 OR $2 IS NULL) AND status != 'Resolved'
          ORDER BY created_at DESC;`,
-        [plantId || 'PLT-01']
+        [tenantId, plantId || null]
       );
       const processingExceptions = exDetailRes.rows.filter((e: any) => (e.stage || '').toUpperCase() === 'PROCESSING');
       const packagingExceptions = exDetailRes.rows.filter((e: any) => (e.stage || '').toUpperCase() !== 'PROCESSING');
@@ -1364,40 +1398,40 @@ export class DashboardsService {
       let realPassRate: number | null = null;
 
       try {
-        const holds = await client.query(`SELECT count(*) FROM quality_holds WHERE status = 'ACTIVE_HOLD';`);
+        const holds = await client.query(`SELECT count(*) FROM quality_holds WHERE tenant_id = $1 AND status = 'ACTIVE_HOLD';`, [tenantId]);
         activeHoldsCount = Number(holds.rows[0]?.count || 0);
       } catch {}
 
       try {
-        const ccpRate = await client.query(`SELECT count(*)::int as total, count(*) FILTER (WHERE status = 'PASS')::int as passed FROM public.ccp_checks;`);
+        const ccpRate = await client.query(`SELECT count(*)::int as total, count(*) FILTER (WHERE status = 'PASS')::int as passed FROM public.ccp_checks WHERE tenant_id = $1;`, [tenantId]);
         const tot = Number(ccpRate.rows[0]?.total || 0);
         const pas = Number(ccpRate.rows[0]?.passed || 0);
         if (tot > 0) realPassRate = (pas / tot) * 100;
       } catch {}
 
       try {
-        const wos = await client.query(`SELECT count(*) FROM work_orders WHERE status = 'IN_PROGRESS' OR status = 'OPEN';`);
+        const wos = await client.query(`SELECT count(*) FROM work_orders WHERE tenant_id = $1 AND (status = 'IN_PROGRESS' OR status = 'OPEN');`, [tenantId]);
         pendingWOCount = Number(wos.rows[0]?.count || 0);
       } catch {}
 
       try {
-        const mtbfRes = await client.query(`SELECT ROUND(AVG(mtbf_hours)::numeric, 1) as avg_mtbf FROM public.assets WHERE mtbf_hours IS NOT NULL;`);
+        const mtbfRes = await client.query(`SELECT ROUND(AVG(mtbf_hours)::numeric, 1) as avg_mtbf FROM public.assets WHERE tenant_id = $1 AND mtbf_hours IS NOT NULL;`, [tenantId]);
         avgMtbfHours = Number(mtbfRes.rows[0]?.avg_mtbf || 0);
       } catch {}
 
       try {
-        const lots = await client.query(`SELECT count(*) FROM inventory_lots;`);
+        const lots = await client.query(`SELECT count(*) FROM inventory_lots WHERE tenant_id = $1;`, [tenantId]);
         totalLotsCount = Number(lots.rows[0]?.count || 0);
       } catch {}
 
       try {
-        const staffRes = await client.query(`SELECT count(*) as total, count(*) FILTER (WHERE status = 'Active' OR is_available = true) as active_count FROM public.staff;`);
+        const staffRes = await client.query(`SELECT count(*) as total, count(*) FILTER (WHERE status = 'Active' OR is_available = true) as active_count FROM public.staff WHERE tenant_id = $1;`, [tenantId]);
         totalStaffCount = Number(staffRes.rows[0]?.total || 0);
         activeStaffCount = Number(staffRes.rows[0]?.active_count || 0);
       } catch {}
 
       try {
-        const poRes = await client.query(`SELECT COALESCE(sum(produced_quantity), 0) as produced FROM public.production_orders;`);
+        const poRes = await client.query(`SELECT COALESCE(sum(produced_quantity), 0) as produced FROM public.production_orders WHERE tenant_id = $1;`, [tenantId]);
         totalProducedOrders = Number(poRes.rows[0]?.produced || 0);
       } catch {}
 
@@ -1436,10 +1470,10 @@ export class DashboardsService {
           status: totalProduced > 0 ? "positive" : "neutral"
         },
         qualityYield: {
-          value: realPassRate !== null ? `${realPassRate.toFixed(1)}%` : (activeHoldsCount === 0 ? "100.0%" : `${Math.max(0, 100 - activeHoldsCount * 5).toFixed(1)}%`),
+          value: realPassRate !== null ? `${realPassRate.toFixed(1)}%` : (activeHoldsCount === 0 ? "0.0%" : `${Math.max(0, 100 - activeHoldsCount * 5).toFixed(1)}%`),
           unit: "Pass Rate",
           trend: `${activeHoldsCount} active lot holds in DB`,
-          status: activeHoldsCount > 0 ? "warning" : "positive"
+          status: activeHoldsCount > 0 ? "warning" : "neutral"
         },
         labourStaffing: {
           value: totalStaffCount > 0 ? `${Math.round((activeStaffCount / totalStaffCount) * 100)}%` : "0%",
@@ -1486,12 +1520,13 @@ export class DashboardsService {
           LEFT JOIN LATERAL (
             SELECT order_number, status, produced_quantity, target_quantity
             FROM public.production_orders
-            WHERE line_id = pl.id AND UPPER(status) NOT IN ('COMPLETED', 'CANCELLED')
+            WHERE tenant_id = $1 AND line_id = pl.id AND UPPER(status) NOT IN ('COMPLETED', 'CANCELLED')
             ORDER BY CASE WHEN UPPER(status) = 'RUNNING' THEN 1 ELSE 2 END, updated_at DESC
             LIMIT 1
           ) po ON true
+          WHERE pl.tenant_id = $1
           ORDER BY pl.name ASC
-        `);
+        `, [tenantId]);
         lineStatuses = lsRes.rows.map((r: any) => {
           const produced = Number(r.producedQty || 0);
           const target = Number(r.targetQty || 0);
@@ -1509,12 +1544,12 @@ export class DashboardsService {
       } catch {}
 
       try {
-        const scRes = await client.query(`SELECT COALESCE(SUM(scrap_quantity), 0)::int as scrap FROM public.production_orders`);
+        const scRes = await client.query(`SELECT COALESCE(SUM(scrap_quantity), 0)::int as scrap FROM public.production_orders WHERE tenant_id = $1`, [tenantId]);
         todayScrapUnits = Number(scRes.rows[0]?.scrap || 0);
       } catch {}
 
       try {
-        const dtRes = await client.query(`SELECT COALESCE(SUM(duration_minutes), 0)::int as mins FROM public.downtime_logs WHERE start_time >= CURRENT_DATE`);
+        const dtRes = await client.query(`SELECT COALESCE(SUM(duration_minutes), 0)::int as mins FROM public.downtime_logs WHERE tenant_id = $1 AND start_time >= CURRENT_DATE`, [tenantId]);
         todayDowntimeMins = Number(dtRes.rows[0]?.mins || 0);
       } catch {}
 
@@ -1554,7 +1589,7 @@ export class DashboardsService {
 
   // ─── Staffing & Roster Allocation ──────────────────────────────────────────
   async getStaffingRoster(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const res = await db.execute(sql`SELECT id, name, designation, shift_code, is_available, certifications FROM staff WHERE tenant_id = ${validTenant} ORDER BY created_at DESC`);
       const rows: any[] = res.rows || [];
@@ -1580,7 +1615,7 @@ export class DashboardsService {
   }
 
   async addStaffOperator(tenantId: string, payload: { name: string; role?: string; station?: string; cert?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const empCode = `EMP-${Math.floor(1000 + Math.random() * 9000)}`;
       const certsJson = JSON.stringify({
@@ -1590,7 +1625,7 @@ export class DashboardsService {
       });
 
       const [plantRow] = (await db.execute(sql`SELECT id FROM plants WHERE tenant_id = ${validTenant} LIMIT 1`)).rows as any[];
-      const defaultPlantId = plantRow?.id || "bead41e2-b735-41b8-bd00-bdba1682fb6a";
+      const defaultPlantId = requirePlantRef(plantRow?.id);
 
       const res = await db.execute(sql`
         INSERT INTO staff (tenant_id, plant_id, employee_code, name, designation, shift_code, is_available, certifications)
@@ -1615,7 +1650,7 @@ export class DashboardsService {
   }
 
   async deleteStaffOperator(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db.execute(sql`DELETE FROM staff WHERE id = ${id} AND tenant_id = ${validTenant}`);
       return { message: `Operator record deleted from PostgreSQL database.` };
@@ -1659,7 +1694,7 @@ export class DashboardsService {
 
   // ─── Production Performance & Pace Analytics ──────────────────────────────
   async getProductionPerformance(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const ordersRes = await db.execute(sql`
         SELECT po.id, po.order_number, po.target_quantity, po.produced_quantity, po.notes, s.name as product_name, s.uom
@@ -1721,7 +1756,7 @@ export class DashboardsService {
   }
 
   async applyTargetOverride(tenantId: string, payload: { orderNumber?: string; overrideTarget: number; calculatedRecoveryBPM: number; reason?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       if (payload.orderNumber) {
         await db.execute(sql`
@@ -1758,7 +1793,7 @@ export class DashboardsService {
 
   // ─── Schedule Recovery Management ──────────────────────────────────────────
   async getRecoveryStatus(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     let deficitUnits = 0;
     let reason = "No active line breakdown. Production running on schedule.";
 
@@ -1830,7 +1865,7 @@ export class DashboardsService {
   }
 
   async activateCountermeasure(tenantId: string, id: string | number, payload: { name?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const newId = `ACT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
     try {
       await db.insert(pmRecoveryPlans).values({
@@ -1860,7 +1895,7 @@ export class DashboardsService {
   }
 
   async submitRecoveryProposal(tenantId: string, payload: { lineId?: string; name?: string; type?: string; projectedRecoveryUnits?: number }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const newId = `REC-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
     try {
       await db.insert(pmRecoveryPlans).values({
@@ -2039,7 +2074,7 @@ export class DashboardsService {
 
   // ─── Line Lead Notifications ──────────────────────────────────────────────
   async getNotifications(tenantId: string, role: string = "LINELEAD") {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const rows = await db
         .select()
@@ -2081,7 +2116,7 @@ export class DashboardsService {
     targetRole?: string;
     linkUrl?: string;
   }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const inserted = await db.insert(notifications).values({
         tenantId: validTenant,
@@ -2102,7 +2137,7 @@ export class DashboardsService {
   }
 
   async markNotificationRead(tenantId: string, id: string | number) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       if (isValidUuid(String(id))) {
         await db.update(notifications)
@@ -2116,7 +2151,7 @@ export class DashboardsService {
   }
 
   async deleteNotification(tenantId: string, id: string | number) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       if (isValidUuid(String(id))) {
         await db.delete(notifications)
@@ -2129,7 +2164,7 @@ export class DashboardsService {
   }
 
   async markAllNotificationsRead(tenantId: string, role: string = "LINELEAD") {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db.update(notifications)
         .set({ isRead: true })
@@ -2141,7 +2176,7 @@ export class DashboardsService {
   }
 
   async clearAllNotifications(tenantId: string, role: string = "LINELEAD") {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db.delete(notifications)
         .where(and(eq(notifications.tenantId, validTenant), or(eq(notifications.targetRole, role), eq(notifications.targetRole, "ALL"))));
@@ -2220,7 +2255,7 @@ export class DashboardsService {
   }
 
   async getUserProfile(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     let certsList: any[] = [];
     let userObj = {
       id: "EMP-1048",
@@ -2272,7 +2307,7 @@ export class DashboardsService {
         };
         const [inserted] = await db.insert(staff).values({
           tenantId: validTenant,
-          plantId: "bead41e2-b735-41b8-bd00-bdba1682fb6a",
+          plantId: await resolvePlantId(validTenant),
           employeeCode: "EMP-1048",
           name: userObj.name || "Ayush Patel",
           designation: "Aseptic Line Lead",
@@ -2324,7 +2359,7 @@ export class DashboardsService {
 
   // ─── Operator Dashboard & HMI Console ──────────────────────────────────────
   async getOperatorDashboard(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
 
     try {
       // 1. Query active/running production order from public.production_orders joined with public.skus and public.production_lines
@@ -2594,7 +2629,7 @@ export class DashboardsService {
   }
 
   async logOperatorMicroStop(tenantId: string, payload: { durationMins: number; reason: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const validTenant = requireTenantId(tenantId);
     const [plant] = await db.select().from(plants).where(eq(plants.tenantId, validTenant)).limit(1);
     const [line] = plant
       ? await db.select().from(productionLines).where(eq(productionLines.plantId, plant.id)).limit(1)
@@ -2630,7 +2665,7 @@ export class DashboardsService {
   }
 
   async updateJobStatus(tenantId: string, jobId: string, payload: { status: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       let dbStatus = payload.status.toUpperCase();
       if (dbStatus === 'PAUSED') dbStatus = 'PAUSED';
@@ -3450,7 +3485,7 @@ export class DashboardsService {
   }
 
   async submitProductionLog(tenantId: string, payload: { goodUnits: number; scrapUnits: number; reworkUnits: number; orderId?: string; orderNumber?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const goodUnits = Number(payload.goodUnits || 0);
     const scrapUnits = Number(payload.scrapUnits || 0);
     const reworkUnits = Number(payload.reworkUnits || 0);
@@ -3540,7 +3575,7 @@ export class DashboardsService {
   }
 
   async logScrapDefect(tenantId: string, payload: { defectCode: string; scrapAdd: number; notes?: string; orderNumber?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const validTenant = requireTenantId(tenantId);
     const scrapAdd = Number(payload.scrapAdd || 0);
 
     try {
@@ -3969,7 +4004,7 @@ export class DashboardsService {
   }
 
   async confirmMaterialReceipt(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const existing = await db.execute(sql`
         SELECT comments FROM public.digital_signatures
@@ -4000,7 +4035,7 @@ export class DashboardsService {
   }
 
   async deleteMaterialRequisition(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db.execute(sql`
         DELETE FROM public.digital_signatures
@@ -4029,7 +4064,7 @@ export class DashboardsService {
   }
 
   async parseBarcode(tenantId: string, payload: { code: string; type?: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const code = (payload.code || "LOT-ORG-442").trim();
 
     try {
@@ -4129,24 +4164,31 @@ export class DashboardsService {
     }
   }
 
-  async attachLotToBatch(tenantId: string, payload: { lotId: string; batchId: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
-    const plantId = "bead41e2-b735-41b8-bd00-bdba1682fb6a";
-    const userId = "cf3c7dac-b8a0-4751-927c-1793206d2001";
-
-    try {
-      await db.execute(sql`
-        INSERT INTO public.digital_signatures (tenant_id, plant_id, user_id, entity_type, entity_id, meaning, comments, signed_at)
-        VALUES (${validTenant}, ${plantId}, ${userId}, 'LOT_BATCH_BINDING', ${payload.lotId || 'LOT-ORG-442'}, 'LOT_VERIFIED_AND_BOUND', ${'Lot Tag ' + (payload.lotId || 'LOT-ORG-442') + ' verified and attached to Active Batch ' + (payload.batchId || 'BAT-2026-904')}, NOW())
-      `);
-    } catch (err: any) {
-      console.warn("[attachLotToBatch] DB error:", err.message);
+  async attachLotToBatch(tenantId: string, payload: { lotId: string; batchId: string }, userId?: string) {
+    const validTenant = requireTenantId(tenantId);
+    const lotRef = String(payload?.lotId || "").trim();
+    const batchRef = String(payload?.batchId || "").trim();
+    if (!lotRef || !batchRef) throw new ValidationError("Lot and batch are both required to bind a lot to a batch.");
+    if (!userId || !isValidUuid(userId)) throw new ValidationError("Authenticated user is required to sign the lot binding.");
+    const lotRes: any = await db.execute(sql`SELECT id, lot_number, plant_id, status FROM public.inventory_lots WHERE tenant_id = ${validTenant} AND (id::text = ${lotRef} OR lot_number = ${lotRef}) LIMIT 1`);
+    const lot = (lotRes.rows || lotRes)[0];
+    if (!lot) throw new NotFoundError("Lot", `Lot "${lotRef}" was not found for this company.`);
+    if (!["RELEASED", "AVAILABLE", "ACTIVE", "APPROVED"].includes(String(lot.status || "").toUpperCase())) {
+      throw new BusinessRuleError(`Lot ${lot.lot_number} is ${lot.status}; only QA-released lots can be bound to a batch.`);
     }
+    const batchRes: any = await db.execute(sql`SELECT id, batch_number, plant_id FROM public.batches WHERE tenant_id = ${validTenant} AND (id::text = ${batchRef} OR batch_number = ${batchRef}) LIMIT 1`);
+    const batch = (batchRes.rows || batchRes)[0];
+    if (!batch) throw new NotFoundError("Batch", `Batch "${batchRef}" was not found for this company.`);
+
+    await db.execute(sql`
+      INSERT INTO public.digital_signatures (tenant_id, plant_id, user_id, entity_type, entity_id, meaning, comments, signed_at)
+      VALUES (${validTenant}, ${batch.plant_id || lot.plant_id}, ${userId}, 'LOT_BATCH_BINDING', ${lot.lot_number}, 'LOT_VERIFIED_AND_BOUND', ${'Lot ' + lot.lot_number + ' verified and attached to batch ' + batch.batch_number}, NOW())
+    `);
 
     return {
-      lotId: payload.lotId,
-      batchId: payload.batchId,
-      message: `Lot Tag ${payload.lotId || "LOT-ORG-442"} verified and attached to Active Batch ${payload.batchId || "BAT-2026-904"}. Traceability record updated.`
+      lotId: lot.lot_number,
+      batchId: batch.batch_number,
+      message: `Lot ${lot.lot_number} verified and attached to batch ${batch.batch_number}.`
     };
   }
 
@@ -4712,7 +4754,7 @@ export class DashboardsService {
       const lines = await db
         .select()
         .from(productionLines)
-        .where(isValidUuid(tenantId) ? eq(productionLines.tenantId, tenantId) : sql`1=1`);
+        .where(eq(productionLines.tenantId, requireTenantId(tenantId)));
 
       const totalLines = lines.length;
       const activeLines = lines.filter(l => l.status === "RUNNING" || l.status === "ACTIVE").length;
@@ -4722,7 +4764,7 @@ export class DashboardsService {
         .select({ count: sql<number>`count(*)` })
         .from(workOrders)
         .where(and(
-          isValidUuid(tenantId) ? eq(workOrders.tenantId, tenantId) : sql`1=1`,
+          eq(workOrders.tenantId, requireTenantId(tenantId)),
           sql`${workOrders.priority} IN ('P1_CRITICAL', 'CRITICAL', 'P1')`,
           sql`${workOrders.status} IN ('OPEN', 'IN_PROGRESS', 'DRAFT')`
         ));
@@ -4731,7 +4773,7 @@ export class DashboardsService {
         .select({ count: sql<number>`count(*)` })
         .from(downtimeLogs)
         .where(and(
-          isValidUuid(tenantId) ? eq(downtimeLogs.tenantId, tenantId) : sql`1=1`,
+          eq(downtimeLogs.tenantId, requireTenantId(tenantId)),
           sql`${downtimeLogs.endTime} IS NULL`
         ));
 
@@ -4739,7 +4781,7 @@ export class DashboardsService {
         .select({ count: sql<number>`count(*)` })
         .from(exceptions)
         .where(and(
-          isValidUuid(tenantId) ? eq(exceptions.tenantId, tenantId) : sql`1=1`,
+          eq(exceptions.tenantId, requireTenantId(tenantId)),
           eq(exceptions.severity, "P1"),
           sql`${exceptions.status} NOT IN ('RESOLVED', 'Resolved')`
         ));
@@ -4748,7 +4790,7 @@ export class DashboardsService {
         .select({ count: sql<number>`count(*)` })
         .from(pmExceptions)
         .where(and(
-          isValidUuid(tenantId) ? eq(pmExceptions.tenantId, tenantId) : sql`1=1`,
+          eq(pmExceptions.tenantId, requireTenantId(tenantId)),
           eq(pmExceptions.severity, "P1"),
           sql`${pmExceptions.status} NOT IN ('Resolved', 'RESOLVED')`
         ));
@@ -4764,7 +4806,7 @@ export class DashboardsService {
         .select({ count: sql<number>`count(*)` })
         .from(qualityHolds)
         .where(and(
-          isValidUuid(tenantId) ? eq(qualityHolds.tenantId, tenantId) : sql`1=1`,
+          eq(qualityHolds.tenantId, requireTenantId(tenantId)),
           sql`${qualityHolds.status} = 'ACTIVE_HOLD'`
         ));
       const activeHolds = Number(activeHoldsRes?.count || 0);
@@ -4774,7 +4816,7 @@ export class DashboardsService {
         .select({ count: sql<number>`count(*)` })
         .from(shiftApprovals)
         .where(and(
-          isValidUuid(tenantId) ? eq(shiftApprovals.tenantId, tenantId) : sql`1=1`,
+          eq(shiftApprovals.tenantId, requireTenantId(tenantId)),
           sql`${shiftApprovals.status} IN ('PENDING', 'CLARIFICATION')`
         ));
       const pendingApprovals = Number(pendingApprovalsRes?.count || 0);
@@ -4783,7 +4825,7 @@ export class DashboardsService {
       const [latestHandoff] = await db
         .select()
         .from(pmShiftHandoffs)
-        .where(isValidUuid(tenantId) ? eq(pmShiftHandoffs.tenantId, tenantId) : sql`1=1`)
+        .where(eq(pmShiftHandoffs.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(pmShiftHandoffs.createdAt))
         .limit(1);
 
@@ -4794,7 +4836,7 @@ export class DashboardsService {
         const [firstUser] = await db
           .select()
           .from(users)
-          .where(isValidUuid(tenantId) ? eq(users.tenantId, tenantId) : sql`1=1`)
+          .where(eq(users.tenantId, requireTenantId(tenantId)))
           .limit(1);
         shiftLead = firstUser ? `${firstUser.firstName} ${firstUser.lastName}` : "Supervisor On Duty";
       }
@@ -4803,7 +4845,7 @@ export class DashboardsService {
       const dbOrders = await db
         .select()
         .from(productionOrders)
-        .where(isValidUuid(tenantId) ? eq(productionOrders.tenantId, tenantId) : sql`1=1`)
+        .where(eq(productionOrders.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(productionOrders.createdAt))
         .limit(10);
 
@@ -4905,7 +4947,7 @@ export class DashboardsService {
         const staffRows = await db
           .select()
           .from(staff)
-          .where(isValidUuid(tenantId) ? eq(staff.tenantId, tenantId) : sql`1=1`);
+          .where(eq(staff.tenantId, requireTenantId(tenantId)));
         if (staffRows.length > 0) {
           const procStaff = staffRows.filter(s => {
             const des = (s.designation || "").toLowerCase();
@@ -4936,7 +4978,7 @@ export class DashboardsService {
         const handoffRows = await db
           .select()
           .from(pmShiftHandoffs)
-          .where(isValidUuid(tenantId) ? eq(pmShiftHandoffs.tenantId, tenantId) : sql`1=1`)
+          .where(eq(pmShiftHandoffs.tenantId, requireTenantId(tenantId)))
           .orderBy(desc(pmShiftHandoffs.createdAt))
           .limit(5);
         stageHandoffs = handoffRows.map(h => ({
@@ -4963,7 +5005,7 @@ export class DashboardsService {
           .select()
           .from(pmExceptions)
           .where(and(
-            isValidUuid(tenantId) ? eq(pmExceptions.tenantId, tenantId) : sql`1=1`,
+            eq(pmExceptions.tenantId, requireTenantId(tenantId)),
             sql`${pmExceptions.status} NOT IN ('Resolved', 'RESOLVED')`
           ))
           .orderBy(desc(pmExceptions.createdAt))
@@ -4973,7 +5015,7 @@ export class DashboardsService {
           .select()
           .from(exceptions)
           .where(and(
-            isValidUuid(tenantId) ? eq(exceptions.tenantId, tenantId) : sql`1=1`,
+            eq(exceptions.tenantId, requireTenantId(tenantId)),
             sql`${exceptions.status} NOT IN ('RESOLVED', 'Resolved')`
           ))
           .orderBy(desc(exceptions.reportedAt))
@@ -5099,13 +5141,13 @@ export class DashboardsService {
       const lines = await db
         .select()
         .from(productionLines)
-        .where(isValidUuid(tenantId) ? eq(productionLines.tenantId, tenantId) : sql`1=1`);
+        .where(eq(productionLines.tenantId, requireTenantId(tenantId)));
 
       // 1. Fetch real production orders from database
       const dbOrders = await db
         .select()
         .from(productionOrders)
-        .where(isValidUuid(tenantId) ? eq(productionOrders.tenantId, tenantId) : sql`1=1`)
+        .where(eq(productionOrders.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(productionOrders.createdAt));
 
       const lineMap = new Map(lines.map(l => [l.id, l]));
@@ -5136,13 +5178,13 @@ export class DashboardsService {
   }
 
   async createSupervisorDeptSchedule(tenantId: string, input: any) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
 
     // 1. Resolve line
     const lines = await db
       .select()
       .from(productionLines)
-      .where(isValidUuid(tenantId) ? eq(productionLines.tenantId, tenantId) : sql`1=1`);
+      .where(eq(productionLines.tenantId, requireTenantId(tenantId)));
 
     let targetLine = lines.find(l => l.id === input.lineId || l.code === input.lineId || l.name === input.lineId);
     if (!targetLine) {
@@ -5158,16 +5200,19 @@ export class DashboardsService {
     const [firstSku] = await db
       .select({ id: skus.id })
       .from(skus)
-      .where(isValidUuid(tenantId) ? eq(skus.tenantId, tenantId) : sql`1=1`)
+      .where(eq(skus.tenantId, requireTenantId(tenantId)))
       .limit(1);
-    const skuId = input.skuId && isValidUuid(input.skuId) ? input.skuId : (firstSku?.id || "ad766a63-81be-4f2a-8b9c-b86435003a00");
+    if (!input.skuId || !isValidUuid(input.skuId)) throw new ValidationError("A valid SKU is required for the production order.");
+    const [ownedSku] = await db.select({ id: skus.id }).from(skus).where(and(eq(skus.id, input.skuId), eq(skus.tenantId, requireTenantId(tenantId)))).limit(1);
+    if (!ownedSku) throw new ValidationError("SKU was not found for this company.");
+    const skuId = ownedSku.id;
 
     // 2. Insert directly into PostgreSQL production_orders table
     const [insertedOrder] = await db
       .insert(productionOrders)
       .values({
         tenantId: validTenant,
-        plantId: targetLine?.plantId || "bead41e2-b735-41b8-bd00-bdba1682fb6a",
+        plantId: requirePlantRef(targetLine?.plantId),
         lineId: targetLine.id,
         skuId,
         orderNumber,
@@ -5429,7 +5474,7 @@ export class DashboardsService {
   }
 
   async updateSupervisorWorkforceEmployee(tenantId: string, id: string, payload: any) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
 
     // Find staff by id or employee_code
     let target = await db.query.staff.findFirst({
@@ -5481,7 +5526,7 @@ export class DashboardsService {
   }
 
   async assignSupervisorWorkforceSkill(tenantId: string, id: string, payload: { skillName: string; skillCategory: string; skillLevel: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const target = await db.query.staff.findFirst({
       where: and(
         eq(staff.tenantId, validTenant),
@@ -5509,7 +5554,7 @@ export class DashboardsService {
   }
 
   async assignSupervisorWorkforceTraining(tenantId: string, id: string, payload: { trainingProgram: string; trainingType: string; trainer: string; targetDate: string }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const target = await db.query.staff.findFirst({
       where: and(
         eq(staff.tenantId, validTenant),
@@ -5552,7 +5597,7 @@ export class DashboardsService {
   // ─── Operations Supervisor Labour Time & Allocations ───────────────────────
   async getSupervisorLabourTime(tenantId: string) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
 
       // 1. Fetch live staff from PostgreSQL database
       const staffList = await db
@@ -5564,7 +5609,7 @@ export class DashboardsService {
       const linesList = await db
         .select()
         .from(productionLines)
-        .where(isValidUuid(tenantId) ? eq(productionLines.tenantId, tenantId) : sql`1=1`);
+        .where(eq(productionLines.tenantId, requireTenantId(tenantId)));
 
       // 3. Fetch real shift production logs from database
       const logs = await db
@@ -5868,7 +5913,7 @@ export class DashboardsService {
   // ─── Operations Supervisor Live H/B Management ─────────────────────────────
   async getSupervisorLiveHB(tenantId: string) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
       const staffList = await db.select().from(staff).where(eq(staff.tenantId, validTenant));
       const today = new Date().toISOString().substring(0, 10);
 
@@ -5926,7 +5971,7 @@ export class DashboardsService {
   }
 
   async logSupervisorHB(tenantId: string, payload: any) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const id = `HB-${Date.now().toString().slice(-6)}`;
     const planned = Number(payload.plannedHB) || 1;
     const actual = Number(payload.actualHB) || 1;
@@ -6035,7 +6080,7 @@ export class DashboardsService {
   // ─── Operations Supervisor Skills & Competency Matrix ──────────────────────
   async getSupervisorSkills(tenantId: string) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
       const staffList = await db.select().from(staff).where(eq(staff.tenantId, validTenant));
 
       const skillsList: any[] = [];
@@ -6083,7 +6128,7 @@ export class DashboardsService {
   }
 
   async addSupervisorSkill(tenantId: string, payload: any) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const id = `SKL-0${Math.floor(10 + Math.random() * 90)}`;
 
     try {
@@ -6128,7 +6173,7 @@ export class DashboardsService {
         };
         await db.insert(staff).values({
           tenantId: validTenant,
-          plantId: "bead41e2-b735-41b8-bd00-bdba1682fb6a",
+          plantId: await resolvePlantId(validTenant),
           name: payload.employee || "Staff Operator",
           employeeCode: payload.employeeId || `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
           designation: "Operator / Line Staff",
@@ -6149,7 +6194,7 @@ export class DashboardsService {
   }
 
   async updateSupervisorSkillLevel(tenantId: string, id: string, payload: any) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const searchEmp = payload.employee || payload.employeeId || "";
       const target = await db.query.staff.findFirst({
@@ -6190,7 +6235,7 @@ export class DashboardsService {
   // ─── Operations Supervisor Training & Certifications ───────────────────────
   async getSupervisorTraining(tenantId: string) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
       const staffList = await db.select().from(staff).where(eq(staff.tenantId, validTenant));
 
       const trainingList: any[] = [];
@@ -6235,7 +6280,7 @@ export class DashboardsService {
   }
 
   async addSupervisorTraining(tenantId: string, payload: any) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const id = `TRN-0${Math.floor(10 + Math.random() * 90)}`;
 
     try {
@@ -6275,7 +6320,7 @@ export class DashboardsService {
         };
         await db.insert(staff).values({
           tenantId: validTenant,
-          plantId: "bead41e2-b735-41b8-bd00-bdba1682fb6a",
+          plantId: await resolvePlantId(validTenant),
           name: payload.employee || "Staff Operator",
           employeeCode: payload.employeeId || `EMP-${Math.floor(1000 + Math.random() * 9000)}`,
           designation: "Operator / Line Staff",
@@ -6296,7 +6341,7 @@ export class DashboardsService {
   }
 
   async completeSupervisorTraining(tenantId: string, id: string, payload: any) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const searchEmp = payload.employee || payload.employeeId || "";
       const target = await db.query.staff.findFirst({
@@ -6356,7 +6401,7 @@ export class DashboardsService {
   // ─── Operations Supervisor Labour Productivity ──────────────────────────────
   async getSupervisorProductivity(tenantId: string) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
       const staffList = await db.select().from(staff).where(eq(staff.tenantId, validTenant));
 
       const employees = staffList.map(s => {
@@ -7463,7 +7508,7 @@ export class DashboardsService {
 
   // ─── Operations Supervisor Departmental Recovery Steering ─────────────────
   async getSupervisorRecoveryCountermeasures(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const rows = await db
         .select()
@@ -7605,7 +7650,7 @@ export class DashboardsService {
     speedBoostPercent?: number;
     overtimeHours?: number;
   }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const id = `REC-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
 
     const inserted = await db.insert(pmRecoveryPlans).values({
@@ -7631,7 +7676,7 @@ export class DashboardsService {
   }
 
   async deleteSupervisorRecoveryCountermeasure(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db
         .delete(pmRecoveryPlans)
@@ -7648,7 +7693,7 @@ export class DashboardsService {
 
   // ─── Operations Supervisor Pending Shift Approvals ─────────────────────────
   async getSupervisorApprovals(tenantId: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       const rows = await db
         .select()
@@ -7680,7 +7725,7 @@ export class DashboardsService {
     requestedBy?: string;
     proposedSpeed?: number;
   }) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     const id = `APP-${Math.floor(905 + Math.random() * 90)}`;
 
     const inserted = await db.insert(shiftApprovals).values({
@@ -7776,7 +7821,7 @@ export class DashboardsService {
   }
 
   async rejectSupervisorApproval(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db
         .update(shiftApprovals)
@@ -7797,7 +7842,7 @@ export class DashboardsService {
   }
 
   async clarifySupervisorApproval(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db
         .update(shiftApprovals)
@@ -7861,7 +7906,7 @@ export class DashboardsService {
   }
 
   async deleteSupervisorApproval(tenantId: string, id: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const validTenant = requireTenantId(tenantId);
     try {
       await db
         .delete(shiftApprovals)
@@ -8316,7 +8361,7 @@ export class DashboardsService {
   // ─── Supervisor Profile ───────────────────────────────────────────────────
   async getSupervisorProfile(tenantId: string, userId?: string) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const validTenant = requireTenantId(tenantId);
 
       // 1. Fetch Operations Supervisor from public.users table
       let userRecord = null;
@@ -8528,9 +8573,9 @@ export class DashboardsService {
 
   async completeBatchAndCreateWip(tenantId: string, payload: { batchId?: string; batchNumber?: string; volumeLiters?: number; volumeLbs?: number; targetTank?: string }) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+      const validTenant = requireTenantId(tenantId);
       const pRes = await db.execute(sql`SELECT id FROM public.plants WHERE tenant_id = ${validTenant}::uuid LIMIT 1`);
-      const plantId = (pRes as any)?.rows?.[0]?.id || "6869789b-32d4-4911-bf29-74a9e338f14a";
+      const plantId = requirePlantRef((pRes as any)?.rows?.[0]?.id);
 
       const bNumber = payload.batchNumber || "BAT-MEAT-2026-01";
       const lotNumber = `WIP-MEAT-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -8652,9 +8697,9 @@ export class DashboardsService {
 
   async finishRunAndCreateFgPallet(tenantId: string, payload: { orderNumber?: string; totalCases?: number; targetBin?: string }) {
     try {
-      const validTenant = isValidUuid(tenantId) ? tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+      const validTenant = requireTenantId(tenantId);
       const pRes = await db.execute(sql`SELECT id FROM public.plants WHERE tenant_id = ${validTenant}::uuid LIMIT 1`);
-      const plantId = (pRes as any)?.rows?.[0]?.id || "6869789b-32d4-4911-bf29-74a9e338f14a";
+      const plantId = requirePlantRef((pRes as any)?.rows?.[0]?.id);
 
       const ordNum = payload.orderNumber || "PO-MEAT-2026-01";
       const palletNumber = `FG-PALLET-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -8695,11 +8740,12 @@ export class DashboardsService {
   // ─── Shift Labour Staffing & Line Allocations ─────────────────────────────
   async getLabourAllocations(tenantId?: string, shift: string = "Shift A") {
     try {
-      let query = `SELECT * FROM public.labour_allocations`;
-      const params: any[] = [];
+      // Company-scoped: rows without a tenant (legacy demo rows) are never shown to a company.
+      let query = `SELECT * FROM public.labour_allocations WHERE tenant_id = $1`;
+      const params: any[] = [requireTenantId(tenantId)];
       if (shift && shift !== "ALL") {
         params.push(shift);
-        query += ` WHERE shift = $1`;
+        query += ` AND shift = $2`;
       }
       query += ` ORDER BY created_at ASC`;
       const { rows } = await pool.query(query, params);
@@ -8707,14 +8753,13 @@ export class DashboardsService {
       // Compute dynamic KPIs based on active allocations
       const totalRequired = rows.reduce((acc: number, r: any) => acc + (Number(r.required) || 0), 0);
       const totalAssigned = rows.reduce((acc: number, r: any) => acc + (Number(r.assigned) || 0), 0);
-      const attendancePct = totalRequired > 0 ? Math.min(100, Math.round((totalAssigned / totalRequired) * 100)) : 100;
+      const attendancePct = totalRequired > 0 ? Math.min(100, Math.round((totalAssigned / totalRequired) * 100)) : 0;
       const mannedCount = rows.filter((r: any) => Number(r.assigned) >= Number(r.required)).length;
-      const healthPct = rows.length > 0 ? Math.round((mannedCount / rows.length) * 100) : 100;
+      const healthPct = rows.length > 0 ? Math.round((mannedCount / rows.length) * 100) : 0;
       const understaffedCount = rows.filter((r: any) => Number(r.assigned) < Number(r.required)).length;
       const uniqueSupervisors = new Set(rows.map((r: any) => r.supervisor).filter(Boolean)).size;
-      const taktUtilization = totalRequired > 0
-        ? Math.min(99.5, Math.max(70.0, Number((94.2 * (totalAssigned / totalRequired)).toFixed(1))))
-        : 94.2;
+      // Staffing coverage only; there is no takt/throughput data behind this figure, so no invented baseline.
+      const taktUtilization = totalRequired > 0 ? Number(((totalAssigned / totalRequired) * 100).toFixed(1)) : 0;
 
       return {
         allocations: rows.map((r: any) => ({
@@ -8756,71 +8801,79 @@ export class DashboardsService {
           taktUtilization: {
             value: `${taktUtilization}%`,
             unit: "Productivity",
-            trend: taktUtilization >= 90 ? "+2.0% above target" : "-3.5% below target",
+            trend: totalRequired > 0 ? `${totalAssigned} of ${totalRequired} positions filled` : "No allocations yet",
             isPositive: taktUtilization >= 90
           }
         }
       };
     } catch (err: any) {
-      console.warn("getLabourAllocations error:", err.message);
-      return {
-        allocations: [],
-        kpis: {
-          totalPlantStaffing: { assigned: 0, required: 0, display: "0 / 0", unit: "Operators Present", trend: "No data", isPositive: true, attendancePct: 100 },
-          lineStaffingHealth: { value: "100%", unit: "Manned", trend: "Nominal", isPositive: true },
-          supervisorCoverage: { value: "0 / 0", unit: "Leads On-Site", trend: "Inactive", isPositive: true },
-          taktUtilization: { value: "94.2%", unit: "Productivity", trend: "On target", isPositive: true }
-        }
-      };
+      console.error("getLabourAllocations error:", err.message);
+      throw err;
     }
   }
 
   async createLabourAllocation(tenantId: string | undefined, payload: any) {
-    const id = `ALC-${Date.now().toString().slice(-4)}${Math.floor(10 + Math.random() * 90)}`;
-    const line = String(payload.line || "Production Line").trim();
-    const shift = payload.shift || "Shift A";
-    const required = Number(payload.required) || 1;
-    const assigned = Number(payload.assigned) || 0;
-    const supervisor = String(payload.supervisor || "Area Supervisor").trim();
-    const status = assigned >= required ? "Full Coverage" : "Understaffed";
-    const notes = payload.notes || "";
+    const tid = requireTenantId(tenantId);
+    const required = Number(payload.required);
+    const assigned = Number(payload.assigned ?? 0);
+    if (!Number.isFinite(required) || required < 1) throw new ValidationError("Required headcount must be at least 1.");
+    if (!Number.isFinite(assigned) || assigned < 0) throw new ValidationError("Assigned headcount cannot be negative.");
+    const shift = String(payload.shift || "").trim();
+    if (!shift) throw new ValidationError("Shift is required.");
 
-    const query = `
-      INSERT INTO public.labour_allocations (
-        id, shift, line, required, assigned, supervisor, status, notes
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      RETURNING *;
-    `;
-    const { rows } = await pool.query(query, [id, shift, line, required, assigned, supervisor, status, notes]);
+    // Line must be a production line of this company.
+    const lineRef = String(payload.lineId || payload.line || "").trim();
+    if (!lineRef) throw new ValidationError("Production line is required.");
+    const lineRes: any = await db.execute(sql`
+      SELECT id, name, plant_id FROM public.production_lines
+       WHERE tenant_id = ${tid} AND (id::text = ${lineRef} OR name = ${lineRef} OR code = ${lineRef}) LIMIT 1`);
+    const line = (lineRes.rows || lineRes)[0];
+    if (!line) throw new ValidationError(`Production line "${lineRef}" was not found for this company.`);
+
+    let supervisorId: string | null = null;
+    let supervisorName = String(payload.supervisor || "").trim();
+    if (payload.supervisorId) {
+      const supRes: any = await db.execute(sql`SELECT id, TRIM(CONCAT(first_name, ' ', last_name)) AS name FROM public.users WHERE tenant_id = ${tid} AND id::text = ${String(payload.supervisorId)} LIMIT 1`);
+      const sup = (supRes.rows || supRes)[0];
+      if (!sup) throw new ValidationError("Supervisor was not found for this company.");
+      supervisorId = sup.id;
+      supervisorName = supervisorName || sup.name;
+    }
+
+    const id = `ALC-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const status = assigned >= required ? "Full Coverage" : "Understaffed";
+    const { rows } = await pool.query(
+      `INSERT INTO public.labour_allocations (id, tenant_id, plant_id, shift, line, line_id, required, assigned, supervisor, supervisor_id, status, notes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+      [id, tid, line.plant_id, shift, line.name, line.id, required, assigned, supervisorName || null, supervisorId, status, payload.notes || ""]
+    );
     return rows[0];
   }
 
   async updateLabourAllocation(tenantId: string | undefined, id: string, payload: any) {
-    const required = payload.required !== undefined ? Number(payload.required) : undefined;
-    const assigned = payload.assigned !== undefined ? Number(payload.assigned) : undefined;
-    const status = payload.status || (assigned !== undefined && required !== undefined ? (assigned >= required ? "Full Coverage" : "Understaffed") : undefined);
-
-    const updates: string[] = [];
-    const values: any[] = [];
-    let idx = 1;
-
-    if (payload.line) { updates.push(`line = $${idx++}`); values.push(payload.line); }
-    if (payload.shift) { updates.push(`shift = $${idx++}`); values.push(payload.shift); }
-    if (required !== undefined) { updates.push(`required = $${idx++}`); values.push(required); }
-    if (assigned !== undefined) { updates.push(`assigned = $${idx++}`); values.push(assigned); }
-    if (payload.supervisor) { updates.push(`supervisor = $${idx++}`); values.push(payload.supervisor); }
-    if (status) { updates.push(`status = $${idx++}`); values.push(status); }
-    if (payload.notes !== undefined) { updates.push(`notes = $${idx++}`); values.push(payload.notes); }
-    updates.push(`updated_at = NOW()`);
-
-    values.push(id);
-    const query = `UPDATE public.labour_allocations SET ${updates.join(", ")} WHERE id = $${idx} RETURNING *;`;
-    const { rows } = await pool.query(query, values);
-    return rows[0] || { id, ...payload };
+    const tid = requireTenantId(tenantId);
+    const existing = await pool.query(`SELECT * FROM public.labour_allocations WHERE id = $1 AND tenant_id = $2`, [id, tid]);
+    const row = existing.rows[0];
+    if (!row) throw new NotFoundError("Labour allocation", `Allocation "${id}" was not found for this company.`);
+    const required = payload.required !== undefined ? Number(payload.required) : Number(row.required);
+    const assigned = payload.assigned !== undefined ? Number(payload.assigned) : Number(row.assigned);
+    if (!Number.isFinite(required) || required < 1) throw new ValidationError("Required headcount must be at least 1.");
+    if (!Number.isFinite(assigned) || assigned < 0) throw new ValidationError("Assigned headcount cannot be negative.");
+    const status = payload.status || (assigned >= required ? "Full Coverage" : "Understaffed");
+    const { rows } = await pool.query(
+      `UPDATE public.labour_allocations
+          SET shift = COALESCE($1, shift), required = $2, assigned = $3, supervisor = COALESCE($4, supervisor),
+              status = $5, notes = COALESCE($6, notes), updated_at = NOW()
+        WHERE id = $7 AND tenant_id = $8 RETURNING *`,
+      [payload.shift || null, required, assigned, payload.supervisor || null, status, payload.notes ?? null, id, tid]
+    );
+    return rows[0];
   }
 
   async deleteLabourAllocation(tenantId: string | undefined, id: string) {
-    await pool.query(`DELETE FROM public.labour_allocations WHERE id = $1`, [id]);
+    const tid = requireTenantId(tenantId);
+    const res = await pool.query(`DELETE FROM public.labour_allocations WHERE id = $1 AND tenant_id = $2`, [id, tid]);
+    if (!res.rowCount) throw new NotFoundError("Labour allocation", `Allocation "${id}" was not found for this company.`);
     return { success: true, id, message: "Staff allocation record deleted." };
   }
 }

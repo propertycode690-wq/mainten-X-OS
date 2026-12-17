@@ -1,3 +1,4 @@
+import { requireTenantId, requirePlantRef } from "../../shared/utils/tenantContext.js";
 import { db, pool } from "../../config/database.js";
 import { skus, boms, bomItems, productionLines, workCenters, assets, staff, qualitySpecs, routings, routingSteps } from "../../db/schema/masterData.js";
 import { tenants, plants } from "../../db/schema/tenants.js";
@@ -532,19 +533,9 @@ export class MasterDataService {
   // ==========================================
   async listPlants(tenantId?: string) {
     try {
-      let validTenantId = tenantId;
-      if (validTenantId) {
-        const [t] = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, validTenantId)).limit(1);
-        if (!t) validTenantId = undefined;
-      }
-
-      let dbPlants = validTenantId
-        ? await db.select().from(plants).where(eq(plants.tenantId, validTenantId)).orderBy(desc(plants.createdAt))
-        : await db.select().from(plants).orderBy(desc(plants.createdAt));
-
-      if (!dbPlants || dbPlants.length === 0) {
-        dbPlants = await db.select().from(plants).orderBy(desc(plants.createdAt));
-      }
+      // Tenant isolation: never fall back to another company's plants.
+      if (!isUuidValue(tenantId)) return [];
+      const dbPlants = await db.select().from(plants).where(eq(plants.tenantId, tenantId as string)).orderBy(desc(plants.createdAt));
 
       if (dbPlants && dbPlants.length > 0) {
         return dbPlants.map((p) => ({
@@ -760,285 +751,444 @@ export class MasterDataService {
   // 3. DEPARTMENTS (STRICTLY public.departments)
   // ==========================================
   async listDepartments(tenantId?: string, plantId?: string) {
-    try {
-      let query = sql`SELECT id, plant_id, code, name, dept_head, cost_center, operating_shifts, status, created_at FROM public.departments`;
-      if (plantId && plantId !== "ALL") {
-        query = sql`SELECT id, plant_id, code, name, dept_head, cost_center, operating_shifts, status, created_at FROM public.departments WHERE plant_id = ${plantId}`;
-      }
-      query = sql`${query} ORDER BY created_at ASC`;
-      const res = await db.execute(query);
-      const rows = (res as any)?.rows || (Array.isArray(res) ? res : []);
-      return rows.map((d: any) => ({
-        id: String(d.id),
-        departmentId: String(d.id),
-        plantId: d.plant_id || "",
-        code: d.code,
-        name: d.name,
-        deptHead: d.dept_head || "Department Lead",
-        managerName: d.dept_head || "Department Lead",
-        costCenter: d.cost_center || "CC-101",
-        operatingShifts: d.operating_shifts || "3 Shifts (24/7 Continuous)",
-        status: d.status || "Active",
-      }));
-    } catch (err: any) {
-      console.warn("DB listDepartments error:", err.message);
-      return [];
+    // Tenant isolation: departments are always filtered by the caller's company.
+    if (!isUuidValue(tenantId)) return [];
+    const hasPlantFilter = Boolean(plantId && plantId !== "ALL" && plantId !== "undefined");
+    const res = await db.execute(sql`
+      SELECT id, plant_id, code, name, dept_head, cost_center, operating_shifts, status, created_at
+      FROM public.departments
+      WHERE tenant_id = ${tenantId}::uuid
+        ${hasPlantFilter ? sql`AND plant_id = ${plantId}` : sql``}
+      ORDER BY created_at ASC
+    `);
+    const rows = (res as any)?.rows || (Array.isArray(res) ? res : []);
+    return rows.map((d: any) => ({
+      id: String(d.id),
+      departmentId: String(d.id),
+      plantId: d.plant_id || "",
+      code: d.code,
+      name: d.name,
+      deptHead: d.dept_head || "",
+      managerName: d.dept_head || "",
+      costCenter: d.cost_center || "",
+      operatingShifts: d.operating_shifts || "",
+      status: d.status || "Active",
+    }));
+  }
+
+  /** Returns the plant UUID if it belongs to the tenant, otherwise throws (no cross-company links). */
+  private async assertTenantPlant(tenantId: string, plantId: string | null | undefined, required = false): Promise<string | null> {
+    if (!plantId) {
+      if (required) throw new ValidationError("Plant is required.");
+      return null;
     }
+    const [plant] = await db
+      .select({ id: plants.id })
+      .from(plants)
+      .where(and(eq(plants.tenantId, tenantId), or(sql`${plants.id}::text = ${plantId}`, eq(plants.code, plantId))))
+      .limit(1);
+    if (!plant) throw new ValidationError(`Plant "${plantId}" does not exist in your organization.`);
+    return plant.id;
+  }
+
+  /** Returns the department UUID if it belongs to the tenant (and plant, when given), otherwise throws. */
+  private async assertTenantDepartment(tenantId: string, departmentId: string | null | undefined, plantId?: string | null): Promise<string | null> {
+    if (!departmentId) return null;
+    const res = await db.execute(sql`
+      SELECT id, plant_id FROM public.departments
+      WHERE tenant_id = ${tenantId}::uuid AND (id::text = ${departmentId} OR code = ${departmentId})
+      LIMIT 1
+    `);
+    const row = (res as any)?.rows?.[0];
+    if (!row) throw new ValidationError(`Department "${departmentId}" does not exist in your organization.`);
+    if (plantId && row.plant_id && String(row.plant_id) !== String(plantId)) {
+      throw new ValidationError("The selected department belongs to a different plant.");
+    }
+    return String(row.id);
   }
 
   async createDepartment(tenantId: string | undefined, input: any) {
-    const code = input.code ? String(input.code).trim().toUpperCase() : `DEP-${Date.now().toString().slice(-4)}`;
-    const name = String(input.name || "Department").trim();
-    const deptHead = input.deptHead || input.managerName || "Department Lead";
-    const costCenter = input.costCenter || "CC-101";
-    const operatingShifts = input.operatingShifts || "3 Shifts (24/7 Continuous)";
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to create a Department.");
+    const name = String(input.name || "").trim();
+    if (name.length < 2) throw new ValidationError("Department name is required.");
+    const code = input.code ? String(input.code).trim().toUpperCase() : `DEP-${Date.now().toString().slice(-6)}`;
+    const deptHead = input.deptHead || input.managerName || null;
+    const costCenter = input.costCenter || null;
+    const operatingShifts = input.operatingShifts || null;
     const status = input.status || "Active";
-    const plantId = input.plantId || null;
+    const plantId = await this.assertTenantPlant(tenantId as string, input.plantId || null);
 
-    try {
-      const res = await db.execute(sql`
-        INSERT INTO public.departments (id, tenant_id, plant_id, code, name, dept_head, manager_name, cost_center, operating_shifts, status, is_active, created_at)
-        VALUES (gen_random_uuid(), ${tenantId || null}::uuid, ${plantId}, ${code}, ${name}, ${deptHead}, ${deptHead}, ${costCenter}, ${operatingShifts}, ${status}, ${status === "Active"}, NOW())
-        RETURNING *
-      `);
-      const row = (res as any)?.rows?.[0] || (Array.isArray(res) ? res[0] : null);
-      const newId = row?.id ? String(row.id) : "";
-      return {
-        id: newId,
-        departmentId: newId,
-        plantId: plantId || "",
-        code,
-        name,
-        deptHead,
-        managerName: deptHead,
-        costCenter,
-        operatingShifts,
-        status,
-      };
-    } catch (err: any) {
-      console.warn("DB createDepartment error:", err.message);
-      throw err;
-    }
+    const dup = await db.execute(sql`
+      SELECT 1 FROM public.departments
+      WHERE tenant_id = ${tenantId}::uuid AND (upper(code) = ${code} OR (lower(name) = ${name.toLowerCase()} AND plant_id IS NOT DISTINCT FROM ${plantId}))
+      LIMIT 1
+    `);
+    if ((dup as any)?.rows?.length) throw new ConflictError(`Department with code "${code}" or name "${name}" already exists.`);
+
+    const res = await db.execute(sql`
+      INSERT INTO public.departments (id, tenant_id, plant_id, code, name, dept_head, manager_name, cost_center, operating_shifts, status, is_active, created_at)
+      VALUES (gen_random_uuid(), ${tenantId}::uuid, ${plantId}, ${code}, ${name}, ${deptHead}, ${deptHead}, ${costCenter}, ${operatingShifts}, ${status}, ${status === "Active"}, NOW())
+      RETURNING *
+    `);
+    const row = (res as any)?.rows?.[0] || (Array.isArray(res) ? res[0] : null);
+    if (!row?.id) throw new Error("Department creation returned no database record.");
+    return {
+      id: String(row.id),
+      departmentId: String(row.id),
+      plantId: plantId || "",
+      code,
+      name,
+      deptHead: deptHead || "",
+      managerName: deptHead || "",
+      costCenter: costCenter || "",
+      operatingShifts: operatingShifts || "",
+      status,
+    };
   }
 
   async updateDepartment(tenantId: string | undefined, id: string, input: any) {
-    try {
-      await db.execute(sql`
-        UPDATE public.departments
-        SET
-          name = COALESCE(${input.name || null}, name),
-          code = COALESCE(${input.code ? String(input.code).trim().toUpperCase() : null}, code),
-          dept_head = COALESCE(${input.deptHead || input.managerName || null}, dept_head),
-          cost_center = COALESCE(${input.costCenter || null}, cost_center),
-          operating_shifts = COALESCE(${input.operatingShifts || null}, operating_shifts),
-          status = COALESCE(${input.status || null}, status),
-          plant_id = COALESCE(${input.plantId || null}, plant_id)
-        WHERE id::text = ${id} OR code = ${id} OR lower(code) = lower(${id})
-      `);
-      return { id, ...input };
-    } catch (err: any) {
-      console.warn("DB updateDepartment error:", err.message);
-      return { id, ...input };
-    }
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to update a Department.");
+    const plantId = input.plantId ? await this.assertTenantPlant(tenantId as string, input.plantId) : null;
+    const res = await db.execute(sql`
+      UPDATE public.departments
+      SET
+        name = COALESCE(${input.name || null}, name),
+        code = COALESCE(${input.code ? String(input.code).trim().toUpperCase() : null}, code),
+        dept_head = COALESCE(${input.deptHead || input.managerName || null}, dept_head),
+        manager_name = COALESCE(${input.deptHead || input.managerName || null}, manager_name),
+        cost_center = COALESCE(${input.costCenter || null}, cost_center),
+        operating_shifts = COALESCE(${input.operatingShifts || null}, operating_shifts),
+        status = COALESCE(${input.status || null}, status),
+        is_active = COALESCE(${input.status ? input.status === "Active" : null}, is_active),
+        plant_id = COALESCE(${plantId}, plant_id)
+      WHERE tenant_id = ${tenantId}::uuid AND (id::text = ${id} OR code = ${id} OR lower(code) = lower(${id}))
+      RETURNING id
+    `);
+    if (!(res as any)?.rows?.length) throw new NotFoundError("Department", "Department not found in your organization");
+    return { id, ...input };
   }
 
   async deleteDepartment(tenantId: string | undefined, id: string) {
-    try {
-      await db.execute(sql`DELETE FROM public.departments WHERE id::text = ${id} OR code = ${id} OR lower(code) = lower(${id})`);
-      return { id, message: "Department deleted" };
-    } catch (err: any) {
-      console.warn("DB deleteDepartment error:", err.message);
-      return { id, message: "Department deleted" };
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to delete a Department.");
+    const found = await db.execute(sql`
+      SELECT id FROM public.departments
+      WHERE tenant_id = ${tenantId}::uuid AND (id::text = ${id} OR code = ${id} OR lower(code) = lower(${id}))
+      LIMIT 1
+    `);
+    const deptId = (found as any)?.rows?.[0]?.id;
+    if (!deptId) throw new NotFoundError("Department", "Department not found in your organization");
+    const inUse = await db.execute(sql`
+      SELECT (SELECT count(*) FROM public.users WHERE department_id = ${deptId}::uuid)
+           + (SELECT count(*) FROM public.production_lines WHERE department_id = ${deptId}::uuid) AS n
+    `);
+    if (Number((inUse as any)?.rows?.[0]?.n || 0) > 0) {
+      throw new BusinessRuleError("Department is still assigned to users or production lines. Reassign them before deleting.");
     }
+    await db.execute(sql`DELETE FROM public.departments WHERE id = ${deptId}::uuid AND tenant_id = ${tenantId}::uuid`);
+    return { id: String(deptId), message: "Department deleted" };
   }
 
   // ==========================================
   // 4. PRODUCTION LINES
   // ==========================================
   async listLines(tenantId: string | undefined, plantId?: string) {
-    try {
-      let query = sql`SELECT pl.*, p.name as plant_name, p.code as plant_code
-                      FROM public.production_lines pl
-                      LEFT JOIN public.plants p ON pl.plant_id = p.id`;
-      if (plantId && plantId !== "ALL" && plantId !== "undefined") {
-        query = sql`SELECT pl.*, p.name as plant_name, p.code as plant_code
-                    FROM public.production_lines pl
-                    LEFT JOIN public.plants p ON pl.plant_id = p.id
-                    WHERE pl.plant_id::text = ${plantId} OR p.name = ${plantId} OR p.code = ${plantId}`;
-      }
-      query = sql`${query} ORDER BY pl.created_at ASC`;
-      let res = await db.execute(query);
-      let rows = (res as any)?.rows || (Array.isArray(res) ? res : []);
-      if (rows.length === 0) {
-        res = await db.execute(sql`SELECT pl.*, p.name as plant_name, p.code as plant_code FROM public.production_lines pl LEFT JOIN public.plants p ON pl.plant_id = p.id ORDER BY pl.created_at ASC`);
-        rows = (res as any)?.rows || (Array.isArray(res) ? res : []);
-      }
-      return rows.map((l: any) => ({
-        id: String(l.id),
-        lineId: String(l.id),
-        lineCode: l.code || `LINE-${String(l.id).substring(0, 4)}`,
-        code: l.code || `LINE-${String(l.id).substring(0, 4)}`,
-        name: l.name || "Production Line",
-        plantId: l.plant_id ? String(l.plant_id) : "PLT-01",
-        plantName: l.plant_name || "Main Facility",
-        type: l.line_type || l.type || "Continuous Flow",
-        lineType: l.line_type || l.type || "Continuous Flow",
-        nominalSpeedBpm: l.nominal_speed_bpm || 0,
-        ratedSpeed: l.rated_speed || (l.nominal_speed_bpm ? `${(l.nominal_speed_bpm * 60).toLocaleString()} BPH` : "—"),
-        ratedSpeedBPH: l.rated_speed_bph || (l.nominal_speed_bpm ? l.nominal_speed_bpm * 60 : 0),
-        status: l.status || "Active",
-        healthScore: l.health_score ?? 95,
-        supervisorId: null,
-        supervisorName: null,
-        ratedOEE: "88.0%",
-        currentRunningSku: null
-      }));
-    } catch (e: any) {
-      console.warn("DB listLines error:", e.message);
-      return [];
-    }
+    // Tenant isolation: never return (or fall back to) other companies' lines.
+    if (!isUuidValue(tenantId)) return [];
+    const hasPlantFilter = Boolean(plantId && plantId !== "ALL" && plantId !== "undefined");
+    const res = await db.execute(sql`
+      SELECT pl.*, p.name AS plant_name_join, p.code AS plant_code, d.name AS department_name
+      FROM public.production_lines pl
+      LEFT JOIN public.plants p ON pl.plant_id = p.id
+      LEFT JOIN public.departments d ON pl.department_id = d.id
+      WHERE pl.tenant_id = ${tenantId}::uuid
+        ${hasPlantFilter ? sql`AND (pl.plant_id::text = ${plantId} OR p.name = ${plantId} OR p.code = ${plantId})` : sql``}
+      ORDER BY pl.created_at ASC
+    `);
+    const rows = (res as any)?.rows || (Array.isArray(res) ? res : []);
+    return rows.map((l: any) => ({
+      id: String(l.id),
+      lineId: String(l.id),
+      lineCode: l.code || l.line_code || "",
+      code: l.code || l.line_code || "",
+      name: l.name,
+      plantId: l.plant_id ? String(l.plant_id) : "",
+      plantName: l.plant_name_join || l.plant_name || "",
+      departmentId: l.department_id ? String(l.department_id) : "",
+      departmentName: l.department_name || "",
+      type: l.line_type || l.type || "",
+      lineType: l.line_type || l.type || "",
+      nominalSpeedBpm: l.nominal_speed_bpm || 0,
+      ratedSpeed: l.rated_speed || (l.nominal_speed_bpm ? `${(l.nominal_speed_bpm * 60).toLocaleString()} BPH` : "—"),
+      ratedSpeedBPH: l.rated_speed_bph || (l.nominal_speed_bpm ? l.nominal_speed_bpm * 60 : 0),
+      status: l.status || "Active",
+      healthScore: l.health_score ?? null,
+      supervisorId: l.supervisor_id || null,
+      supervisorName: l.supervisor_name || null,
+      ratedOEE: l.rated_oee || null,
+      currentRunningSku: l.current_running_sku || null,
+    }));
   }
 
   async createLine(tenantId: string | undefined, input: any) {
-    try {
-      let resolvedTenantId = tenantId;
-      if (!resolvedTenantId) {
-        const [t] = await db.select({ id: tenants.id }).from(tenants).limit(1);
-        resolvedTenantId = t?.id;
-      }
-      const code = (input.lineCode || input.code || `LINE-${Date.now().toString().slice(-4)}`).toUpperCase();
-      const name = String(input.name || "Production Line").trim();
-      const lineType = input.lineType || input.type || "Continuous Flow";
-      let ratedSpeedBPH = Number(input.ratedSpeedBPH);
-      if (!ratedSpeedBPH && input.ratedSpeed) {
-        const parsed = parseInt(String(input.ratedSpeed).replace(/[^0-9]/g, ""), 10);
-        if (!isNaN(parsed) && parsed > 0) ratedSpeedBPH = parsed;
-      }
-      const nominalSpeedBpm = ratedSpeedBPH ? Math.round(ratedSpeedBPH / 60) : 250;
-      const status = input.status || "RUNNING";
-
-      let plantId = (input.plantId && input.plantId.length === 36 && input.plantId.includes("-")) ? input.plantId : null;
-      if (!plantId) {
-        const [firstPlant] = await db.select({ id: plants.id }).from(plants).limit(1);
-        plantId = firstPlant?.id || null;
-      }
-
-      const res = await db.execute(sql`
-        INSERT INTO public.production_lines (
-          tenant_id, plant_id, code, name, line_type, nominal_speed_bpm, status, health_score, created_at
-        ) VALUES (
-          ${resolvedTenantId || null}, ${plantId}, ${code}, ${name}, ${lineType}, ${nominalSpeedBpm},
-          ${status}, 95, NOW()
-        ) RETURNING *
-      `);
-      const row = (res as any)?.rows?.[0] || (Array.isArray(res) ? res[0] : null);
-      const newId = row?.id ? String(row.id) : `LIN-${Date.now().toString().slice(-4)}`;
-
-      // Sync to public.lines table as well
-      try {
-        await db.execute(sql`
-          INSERT INTO public.lines (
-            id, plant_id, code, name, line_type, nominal_speed_bpm, status, health_score, created_at
-          ) VALUES (
-            ${newId}::uuid, ${plantId}, ${code}, ${name}, ${lineType}, ${nominalSpeedBpm}, ${status}, 95, NOW()
-          ) ON CONFLICT (id) DO UPDATE SET
-            plant_id = EXCLUDED.plant_id, name = EXCLUDED.name, code = EXCLUDED.code,
-            line_type = EXCLUDED.line_type, nominal_speed_bpm = EXCLUDED.nominal_speed_bpm, status = EXCLUDED.status;
-        `);
-      } catch (syncErr: any) {
-        console.warn("Sync to public.lines failed:", syncErr.message);
-      }
-
-      return {
-        id: newId,
-        lineId: newId,
-        code,
-        lineCode: code,
-        name,
-        lineType,
-        type: lineType,
-        nominalSpeedBpm,
-        ratedSpeed: nominalSpeedBpm ? `${(nominalSpeedBpm * 60).toLocaleString()} BPH` : "—",
-        ratedSpeedBPH: nominalSpeedBpm * 60,
-        status,
-        plantId: plantId || "",
-        plantName: input.plantName || "",
-        healthScore: 95
-      };
-    } catch (err: any) {
-      console.warn("DB createLine error:", err.message);
-      throw err;
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to create a Production Line.");
+    const name = String(input.name || "").trim();
+    if (name.length < 2) throw new ValidationError("Production line name is required.");
+    const code = String(input.lineCode || input.code || `LINE-${Date.now().toString().slice(-6)}`).trim().toUpperCase();
+    const lineType = input.lineType || input.type || "Continuous Flow";
+    let ratedSpeedBPH = Number(input.ratedSpeedBPH);
+    if (!ratedSpeedBPH && input.ratedSpeed) {
+      const parsed = parseInt(String(input.ratedSpeed).replace(/[^0-9]/g, ""), 10);
+      if (!isNaN(parsed) && parsed > 0) ratedSpeedBPH = parsed;
     }
+    const nominalSpeedBpm = ratedSpeedBPH ? Math.round(ratedSpeedBPH / 60) : 0;
+    const status = input.status || "RUNNING";
+
+    // Plant and department must belong to the caller's company (no first-plant fallback).
+    const plantId = await this.assertTenantPlant(tenantId as string, input.plantId, true);
+    const departmentId = await this.assertTenantDepartment(tenantId as string, input.departmentId || null, plantId);
+
+    const dup = await db.execute(sql`
+      SELECT 1 FROM public.production_lines WHERE tenant_id = ${tenantId}::uuid AND upper(code) = ${code} LIMIT 1
+    `);
+    if ((dup as any)?.rows?.length) throw new ConflictError(`Production line with code "${code}" already exists.`);
+
+    const res = await db.execute(sql`
+      INSERT INTO public.production_lines (
+        tenant_id, plant_id, department_id, code, name, line_type, nominal_speed_bpm, status, health_score, created_at
+      ) VALUES (
+        ${tenantId}::uuid, ${plantId}::uuid, ${departmentId}, ${code}, ${name}, ${lineType}, ${nominalSpeedBpm},
+        ${status}, 100, NOW()
+      ) RETURNING *
+    `);
+    const row = (res as any)?.rows?.[0] || (Array.isArray(res) ? res[0] : null);
+    if (!row?.id) throw new Error("Production line creation returned no database record.");
+    const newId = String(row.id);
+
+    // Legacy mirror table (public.lines) used by older screens; keyed by the same UUID.
+    try {
+      await db.execute(sql`
+        INSERT INTO public.lines (
+          id, plant_id, code, name, line_type, nominal_speed_bpm, status, health_score, created_at
+        ) VALUES (
+          ${newId}::uuid, ${plantId}, ${code}, ${name}, ${lineType}, ${nominalSpeedBpm}, ${status}, 100, NOW()
+        ) ON CONFLICT (id) DO UPDATE SET
+          plant_id = EXCLUDED.plant_id, name = EXCLUDED.name, code = EXCLUDED.code,
+          line_type = EXCLUDED.line_type, nominal_speed_bpm = EXCLUDED.nominal_speed_bpm, status = EXCLUDED.status;
+      `);
+    } catch (syncErr: any) {
+      console.warn("Sync to public.lines failed:", syncErr.message);
+    }
+
+    return {
+      id: newId,
+      lineId: newId,
+      code,
+      lineCode: code,
+      name,
+      lineType,
+      type: lineType,
+      nominalSpeedBpm,
+      ratedSpeed: nominalSpeedBpm ? `${(nominalSpeedBpm * 60).toLocaleString()} BPH` : "—",
+      ratedSpeedBPH: nominalSpeedBpm * 60,
+      status,
+      plantId: plantId || "",
+      departmentId: departmentId || "",
+      plantName: input.plantName || "",
+      healthScore: 100,
+    };
+  }
+
+  /** Resolve a line (by UUID or code) inside the tenant, or throw 404. */
+  private async findTenantLineId(tenantId: string, id: string): Promise<{ id: string; plantId: string | null }> {
+    const res = await db.execute(sql`
+      SELECT id, plant_id FROM public.production_lines
+      WHERE tenant_id = ${tenantId}::uuid AND (id::text = ${id} OR code = ${id})
+      LIMIT 1
+    `);
+    const row = (res as any)?.rows?.[0];
+    if (!row) throw new NotFoundError("Production line", "Production line not found in your organization");
+    return { id: String(row.id), plantId: row.plant_id ? String(row.plant_id) : null };
   }
 
   async updateLine(tenantId: string | undefined, id: string, input: any) {
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to update a Production Line.");
+    const line = await this.findTenantLineId(tenantId as string, id);
+
+    let nominalSpeedBpm: number | null = null;
+    if (input.ratedSpeed !== undefined && input.ratedSpeed !== null && String(input.ratedSpeed).trim() !== "") {
+      const parsed = parseInt(String(input.ratedSpeed).replace(/[^0-9]/g, ""), 10);
+      if (!isNaN(parsed) && parsed >= 0) nominalSpeedBpm = Math.round(parsed / 60);
+    } else if (input.ratedSpeedBPH !== undefined && input.ratedSpeedBPH !== null) {
+      nominalSpeedBpm = Math.round(Number(input.ratedSpeedBPH) / 60);
+    }
+    const newType = input.type || input.lineType || null;
+    const plantId = input.plantId ? await this.assertTenantPlant(tenantId as string, input.plantId) : null;
+    const departmentId = input.departmentId
+      ? await this.assertTenantDepartment(tenantId as string, input.departmentId, plantId || line.plantId)
+      : null;
+
+    await db.execute(sql`
+      UPDATE public.production_lines
+      SET
+        name = COALESCE(${input.name || null}, name),
+        code = COALESCE(${input.code || input.lineCode || null}, code),
+        line_type = COALESCE(${newType}, line_type),
+        nominal_speed_bpm = COALESCE(${nominalSpeedBpm}, nominal_speed_bpm),
+        status = COALESCE(${input.status || null}, status),
+        plant_id = COALESCE(${plantId}::uuid, plant_id),
+        department_id = COALESCE(${departmentId}::uuid, department_id),
+        updated_at = NOW()
+      WHERE id = ${line.id}::uuid AND tenant_id = ${tenantId}::uuid
+    `);
+
     try {
-      let nominalSpeedBpm: number | null = null;
-      if (input.ratedSpeed !== undefined && input.ratedSpeed !== null && String(input.ratedSpeed).trim() !== "") {
-        const parsed = parseInt(String(input.ratedSpeed).replace(/[^0-9]/g, ""), 10);
-        if (!isNaN(parsed) && parsed >= 0) nominalSpeedBpm = Math.round(parsed / 60);
-      } else if (input.ratedSpeedBPH !== undefined && input.ratedSpeedBPH !== null) {
-        nominalSpeedBpm = Math.round(Number(input.ratedSpeedBPH) / 60);
-      }
-
-      const newType = input.type || input.lineType || null;
-
       await db.execute(sql`
-        UPDATE public.production_lines
+        UPDATE public.lines
         SET
           name = COALESCE(${input.name || null}, name),
           code = COALESCE(${input.code || input.lineCode || null}, code),
           line_type = COALESCE(${newType}, line_type),
           nominal_speed_bpm = COALESCE(${nominalSpeedBpm}, nominal_speed_bpm),
           status = COALESCE(${input.status || null}, status)
-        WHERE id::text = ${id} OR code = ${id}
+        WHERE id = ${line.id}::uuid
       `);
-
-      // Sync update to public.lines table
-      try {
-        await db.execute(sql`
-          UPDATE public.lines
-          SET
-            name = COALESCE(${input.name || null}, name),
-            code = COALESCE(${input.code || input.lineCode || null}, code),
-            line_type = COALESCE(${newType}, line_type),
-            nominal_speed_bpm = COALESCE(${nominalSpeedBpm}, nominal_speed_bpm),
-            status = COALESCE(${input.status || null}, status)
-          WHERE id::text = ${id} OR code = ${id}
-        `);
-      } catch (syncErr: any) {
-        console.warn("Sync update to public.lines failed:", syncErr.message);
-      }
-
-      return { id, ...input };
-    } catch (err: any) {
-      console.warn("DB updateLine error:", err.message);
-      return { id, ...input };
+    } catch (syncErr: any) {
+      console.warn("Sync update to public.lines failed:", syncErr.message);
     }
+
+    return { id: line.id, ...input };
   }
 
   async deleteLine(tenantId: string | undefined, id: string) {
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to delete a Production Line.");
+    const line = await this.findTenantLineId(tenantId as string, id);
+    await db.execute(sql`DELETE FROM public.production_lines WHERE id = ${line.id}::uuid AND tenant_id = ${tenantId}::uuid`);
     try {
-      await db.execute(sql`
-        DELETE FROM public.production_lines
-        WHERE id::text = ${id} OR code = ${id}
-      `);
-
-      // Sync delete from public.lines table
-      try {
-        await db.execute(sql`
-          DELETE FROM public.lines
-          WHERE id::text = ${id} OR code = ${id}
-        `);
-      } catch (syncErr: any) {
-        console.warn("Sync delete from public.lines failed:", syncErr.message);
-      }
-
-      return { id, message: "Line deleted successfully" };
-    } catch (err: any) {
-      console.warn("DB deleteLine error:", err.message);
-      return { id, message: "Line deleted" };
+      await db.execute(sql`DELETE FROM public.lines WHERE id = ${line.id}::uuid`);
+    } catch (syncErr: any) {
+      console.warn("Sync delete from public.lines failed:", syncErr.message);
     }
+    return { id: line.id, message: "Line deleted successfully" };
+  }
+
+  // ==========================================
+  // 4b. SHIFTS (STRICTLY public.shifts) - Company Admin "Production Lines & Shifts"
+  // ==========================================
+  private mapShiftRow(r: any) {
+    return {
+      id: String(r.id),
+      shiftId: String(r.id),
+      plantId: r.plant_id ? String(r.plant_id) : "",
+      plantName: r.plant_name || "",
+      code: r.code,
+      name: r.name,
+      startTime: r.start_time,
+      endTime: r.end_time,
+      isActive: r.is_active !== false,
+      status: r.is_active === false ? "Inactive" : "Active",
+      plannedHeadcount: r.planned_headcount ?? null,
+      createdAt: r.created_at,
+    };
+  }
+
+  private normalizeShiftTime(value: any, label: string): string {
+    const m = String(value || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) {
+      throw new ValidationError(`${label} must be in HH:MM (24h) format.`);
+    }
+    return `${m[1].padStart(2, "0")}:${m[2]}`;
+  }
+
+  async listShifts(tenantId: string | undefined, plantId?: string) {
+    if (!isUuidValue(tenantId)) return [];
+    const hasPlantFilter = Boolean(plantId && plantId !== "ALL" && plantId !== "undefined");
+    const res = await db.execute(sql`
+      SELECT s.*, p.name AS plant_name
+      FROM public.shifts s
+      LEFT JOIN public.plants p ON p.id = s.plant_id
+      WHERE s.tenant_id = ${tenantId}::uuid
+        ${hasPlantFilter ? sql`AND s.plant_id::text = ${plantId}` : sql``}
+      ORDER BY s.start_time ASC, s.code ASC
+    `);
+    return ((res as any)?.rows || []).map((r: any) => this.mapShiftRow(r));
+  }
+
+  async createShift(tenantId: string | undefined, input: any) {
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to create a Shift.");
+    const name = String(input?.name || "").trim();
+    if (name.length < 2) throw new ValidationError("Shift name is required.");
+    const code = String(input?.code || name.replace(/[^A-Za-z0-9]+/g, "-")).trim().toUpperCase().slice(0, 50);
+    const startTime = this.normalizeShiftTime(input?.startTime, "Start time");
+    const endTime = this.normalizeShiftTime(input?.endTime, "End time");
+    if (startTime === endTime) throw new ValidationError("Shift start and end time cannot be the same.");
+    const plantId = await this.assertTenantPlant(tenantId as string, input?.plantId, true);
+    const plannedHeadcount = input?.plannedHeadcount !== undefined && input?.plannedHeadcount !== "" ? Number(input.plannedHeadcount) : null;
+    if (plannedHeadcount !== null && (!Number.isFinite(plannedHeadcount) || plannedHeadcount < 0)) {
+      throw new ValidationError("Planned headcount must be a positive number.");
+    }
+
+    const dup = await db.execute(sql`
+      SELECT 1 FROM public.shifts WHERE tenant_id = ${tenantId}::uuid AND plant_id = ${plantId}::uuid AND upper(code) = ${code} LIMIT 1
+    `);
+    if ((dup as any)?.rows?.length) throw new ConflictError(`Shift "${code}" already exists for this plant.`);
+
+    // line / supervisor are roster fields owned by the Operations Supervisor; they are left
+    // empty here instead of inheriting the table's demo defaults.
+    const res = await db.execute(sql`
+      INSERT INTO public.shifts (tenant_id, plant_id, code, name, start_time, end_time, is_active, line, supervisor, planned_headcount, actual_headcount, shift_status, operators, created_at)
+      VALUES (${tenantId}::uuid, ${plantId}::uuid, ${code}, ${name}, ${startTime}, ${endTime}, ${input?.isActive !== false && input?.status !== "Inactive"},
+              NULL, NULL, ${plannedHeadcount}, 0, 'Scheduled', '{}'::text[], NOW())
+      RETURNING *
+    `);
+    const row = (res as any)?.rows?.[0];
+    if (!row?.id) throw new Error("Shift creation returned no database record.");
+    return this.mapShiftRow(row);
+  }
+
+  private async findTenantShift(tenantId: string, id: string) {
+    const res = await db.execute(sql`
+      SELECT * FROM public.shifts WHERE tenant_id = ${tenantId}::uuid AND (id::text = ${id} OR code = ${id}) LIMIT 1
+    `);
+    const row = (res as any)?.rows?.[0];
+    if (!row) throw new NotFoundError("Shift", "Shift not found in your organization");
+    return row;
+  }
+
+  async updateShift(tenantId: string | undefined, id: string, input: any) {
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to update a Shift.");
+    const existing = await this.findTenantShift(tenantId as string, id);
+    const startTime = input?.startTime !== undefined ? this.normalizeShiftTime(input.startTime, "Start time") : null;
+    const endTime = input?.endTime !== undefined ? this.normalizeShiftTime(input.endTime, "End time") : null;
+    if ((startTime || existing.start_time) === (endTime || existing.end_time)) {
+      throw new ValidationError("Shift start and end time cannot be the same.");
+    }
+    const plantId = input?.plantId ? await this.assertTenantPlant(tenantId as string, input.plantId) : null;
+    const isActive = input?.status !== undefined ? input.status !== "Inactive" : input?.isActive !== undefined ? Boolean(input.isActive) : null;
+    const plannedHeadcount = input?.plannedHeadcount !== undefined && input?.plannedHeadcount !== "" ? Number(input.plannedHeadcount) : null;
+    const res = await db.execute(sql`
+      UPDATE public.shifts SET
+        name = COALESCE(${input?.name ? String(input.name).trim() : null}, name),
+        code = COALESCE(${input?.code ? String(input.code).trim().toUpperCase() : null}, code),
+        start_time = COALESCE(${startTime}, start_time),
+        end_time = COALESCE(${endTime}, end_time),
+        plant_id = COALESCE(${plantId}::uuid, plant_id),
+        is_active = COALESCE(${isActive}, is_active),
+        planned_headcount = COALESCE(${plannedHeadcount}, planned_headcount)
+      WHERE id = ${existing.id}::uuid AND tenant_id = ${tenantId}::uuid
+      RETURNING *
+    `);
+    return this.mapShiftRow((res as any).rows[0]);
+  }
+
+  async deleteShift(tenantId: string | undefined, id: string) {
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to delete a Shift.");
+    const existing = await this.findTenantShift(tenantId as string, id);
+    const used = await db.execute(sql`SELECT count(*)::int AS n FROM public.aps_schedules WHERE shift_id = ${existing.id}::uuid`);
+    if (Number((used as any)?.rows?.[0]?.n || 0) > 0) {
+      throw new BusinessRuleError("Shift is used by production schedules. Deactivate it instead of deleting.");
+    }
+    await db.execute(sql`DELETE FROM public.shifts WHERE id = ${existing.id}::uuid AND tenant_id = ${tenantId}::uuid`);
+    return { id: String(existing.id), message: "Shift deleted" };
   }
 
   // ==========================================
@@ -1450,12 +1600,9 @@ export class MasterDataService {
   }
 
   async createRouting(tenantId: string | undefined, input: any) {
-    let resolvedTenantId = isUuidValue(tenantId) ? tenantId : undefined;
-    if (!resolvedTenantId) {
-      const [defaultTenant] = await db.select({ id: tenants.id }).from(tenants).limit(1);
-      resolvedTenantId = defaultTenant?.id;
-    }
-    if (!resolvedTenantId) throw new ValidationError("Tenant context is required to create a routing.");
+    // Never borrow another company as the routing owner.
+    if (!isUuidValue(tenantId)) throw new ValidationError("Tenant context is required to create a routing.");
+    const resolvedTenantId = tenantId as string;
 
     // 1. Validate Finished Product SKU strictly (never create or silently fallback)
     const rawSku = String(input.skuId || input.skuCode || "").trim();
@@ -2821,169 +2968,102 @@ export class MasterDataService {
     return { id, message: "Sanitation class deleted" };
   }
 
+  private mapAllergenRow(r: any) {
+    return {
+      id: r.id,
+      ruleId: r.rule_id || r.id,
+      allergenId: r.allergen_id || r.rule_id || r.id,
+      allergenType: r.allergen_type || "",
+      allergenName: r.allergen_name || "",
+      skuId: r.sku_id || "",
+      skuCode: r.sku_code || "",
+      riskLevel: r.risk_level || "",
+      cleaningProtocol: r.cleaning_protocol || r.protocol || "",
+      protocol: r.cleaning_protocol || r.protocol || "",
+      changeoverRestriction: r.changeover_restriction || "",
+      verificationTest: r.verification_test || "",
+      status: r.status || "Active",
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
   async listAllergenRules(tenantId?: string) {
-    try {
-      const res = await db.execute(sql`
-        SELECT
-          id,
-          rule_id AS "ruleId",
-          allergen_id AS "allergenId",
-          allergen_type AS "allergenType",
-          allergen_name AS "allergenName",
-          sku_id AS "skuId",
-          sku_code AS "skuCode",
-          risk_level AS "riskLevel",
-          cleaning_protocol AS "cleaningProtocol",
-          protocol,
-          changeover_restriction AS "changeoverRestriction",
-          verification_test AS "verificationTest",
-          status,
-          created_at AS "createdAt",
-          updated_at AS "updatedAt"
-        FROM public.allergen_rules
-        ORDER BY created_at ASC
-      `);
-      if (res.rows && res.rows.length > 0) {
-        return res.rows.map((r: any) => ({
-          id: r.id,
-          ruleId: r.ruleId || r.id,
-          allergenId: r.allergenId || r.ruleId || r.id,
-          allergenType: r.allergenType || "Botanical / Additive",
-          allergenName: r.allergenName,
-          skuId: r.skuId,
-          skuCode: r.skuCode,
-          riskLevel: r.riskLevel || "High",
-          cleaningProtocol: r.cleaningProtocol || r.protocol || "Full CIP Rinse",
-          protocol: r.cleaningProtocol || r.protocol || "Full CIP Rinse",
-          changeoverRestriction: r.changeoverRestriction || "Mandatory QA clearance sign-off",
-          verificationTest: r.verificationTest || "ATP Swab Validation",
-          status: r.status || "Active",
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-        }));
-      }
-    } catch (err: any) {
-      console.warn("DB listAllergenRules error:", err.message);
-    }
-    return inMemoryAllergenRules;
+    // Tenant isolation: allergen rules are company-specific food-safety data.
+    if (!isUuidValue(tenantId)) return [];
+    const res = await db.execute(sql`
+      SELECT * FROM public.allergen_rules WHERE tenant_id = ${tenantId}::uuid ORDER BY created_at ASC
+    `);
+    return ((res as any)?.rows || []).map((r: any) => this.mapAllergenRow(r));
   }
 
   async createAllergenRule(tenantId: string | undefined, input: any) {
-    const ruleIdVal = input.ruleId || input.allergenId || `ALG-0${inMemoryAllergenRules.length + 1}`;
-    const typeVal = input.allergenType || "Botanical Extracts";
-    const nameVal = input.allergenName || "New Allergen Control Rule";
-    const skuIdVal = input.skuId || "";
-    const skuCodeVal = input.skuCode || "SKU-5001";
-    const riskVal = input.riskLevel || "High Regulatory CCP";
-    const protocolVal = input.cleaningProtocol || input.protocol || "Class A Full CIP + ATP Swab Validation";
-    const restrictionVal = input.changeoverRestriction || "Mandatory QA sign-off";
-    const testVal = input.verificationTest || "ATP Swab < 10 RLU";
-    const statVal = input.status || "Active";
-
-    let dbId: string | undefined;
-    try {
-      const res = await db.execute(sql`
-        INSERT INTO public.allergen_rules (
-          rule_id, allergen_id, allergen_type, allergen_name, sku_id, sku_code,
-          risk_level, cleaning_protocol, protocol, changeover_restriction,
-          verification_test, status, created_at, updated_at
-        ) VALUES (
-          ${ruleIdVal}, ${ruleIdVal}, ${typeVal}, ${nameVal}, ${skuIdVal}, ${skuCodeVal},
-          ${riskVal}, ${protocolVal}, ${protocolVal}, ${restrictionVal},
-          ${testVal}, ${statVal}, NOW(), NOW()
-        )
-        ON CONFLICT (rule_id) DO UPDATE SET
-          allergen_name = EXCLUDED.allergen_name,
-          sku_code = EXCLUDED.sku_code,
-          risk_level = EXCLUDED.risk_level,
-          cleaning_protocol = EXCLUDED.cleaning_protocol,
-          protocol = EXCLUDED.protocol,
-          changeover_restriction = EXCLUDED.changeover_restriction,
-          verification_test = EXCLUDED.verification_test,
-          status = EXCLUDED.status,
-          updated_at = NOW()
-        RETURNING id, rule_id
-      `);
-      if (res.rows && res.rows.length > 0) {
-        dbId = (res.rows[0] as any).id;
-      }
-    } catch (err: any) {
-      console.warn("DB createAllergenRule error:", err.message);
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to create an Allergen Rule.");
+    const nameVal = String(input?.allergenName || "").trim();
+    if (nameVal.length < 2) throw new ValidationError("Allergen name is required.");
+    const ruleIdVal = String(input?.ruleId || input?.allergenId || `ALG-${Date.now().toString().slice(-6)}`).trim();
+    const protocolVal = input?.cleaningProtocol || input?.protocol || null;
+    let skuIdVal: string | null = null;
+    let skuCodeVal: string | null = input?.skuCode || null;
+    if (input?.skuId || input?.skuCode) {
+      const ref = String(input.skuId || input.skuCode);
+      const [sku] = await db.select({ id: skus.id, skuCode: skus.skuCode }).from(skus)
+        .where(and(eq(skus.tenantId, tenantId as string), or(sql`${skus.id}::text = ${ref}`, eq(skus.skuCode, ref)))).limit(1);
+      if (!sku) throw new ValidationError(`SKU "${ref}" does not exist in your organization.`);
+      skuIdVal = sku.id;
+      skuCodeVal = sku.skuCode;
     }
+    const dup = await db.execute(sql`SELECT 1 FROM public.allergen_rules WHERE tenant_id = ${tenantId}::uuid AND rule_id = ${ruleIdVal} LIMIT 1`);
+    if ((dup as any)?.rows?.length) throw new ConflictError(`Allergen rule "${ruleIdVal}" already exists.`);
 
-    const newAlg: any = {
-      id: dbId || ruleIdVal,
-      ruleId: ruleIdVal,
-      allergenId: ruleIdVal,
-      allergenType: typeVal,
-      allergenName: nameVal,
-      skuId: skuIdVal,
-      skuCode: skuCodeVal,
-      riskLevel: riskVal,
-      cleaningProtocol: protocolVal,
-      protocol: protocolVal,
-      changeoverRestriction: restrictionVal,
-      verificationTest: testVal,
-      status: statVal,
-    };
-    inMemoryAllergenRules.unshift(newAlg);
-    return newAlg;
+    const res = await db.execute(sql`
+      INSERT INTO public.allergen_rules (
+        tenant_id, rule_id, rule_code, allergen_id, allergen_type, allergen_name, sku_id, sku_code,
+        risk_level, cleaning_protocol, protocol, changeover_restriction, verification_test, status, created_at, updated_at
+      ) VALUES (
+        ${tenantId}::uuid, ${ruleIdVal}, ${ruleIdVal}, ${ruleIdVal}, ${input?.allergenType || null}, ${nameVal}, ${skuIdVal}, ${skuCodeVal},
+        ${input?.riskLevel || null}, ${protocolVal}, ${protocolVal}, ${input?.changeoverRestriction || null},
+        ${input?.verificationTest || null}, ${input?.status || "Active"}, NOW(), NOW()
+      )
+      RETURNING *
+    `);
+    const row = (res as any)?.rows?.[0];
+    if (!row) throw new Error("Allergen rule creation returned no database record.");
+    return this.mapAllergenRow(row);
   }
 
   async updateAllergenRule(tenantId: string | undefined, id: string, input: any) {
-    try {
-      const nameVal = input.allergenName;
-      const skuCodeVal = input.skuCode;
-      const skuIdVal = input.skuId;
-      const riskVal = input.riskLevel;
-      const protocolVal = input.cleaningProtocol || input.protocol;
-      const restrictionVal = input.changeoverRestriction;
-      const testVal = input.verificationTest;
-      const statVal = input.status;
-
-      await db.execute(sql`
-        UPDATE public.allergen_rules
-        SET
-          allergen_name = COALESCE(${nameVal}, allergen_name),
-          sku_code = COALESCE(${skuCodeVal}, sku_code),
-          sku_id = COALESCE(${skuIdVal}, sku_id),
-          risk_level = COALESCE(${riskVal}, risk_level),
-          cleaning_protocol = COALESCE(${protocolVal}, cleaning_protocol),
-          protocol = COALESCE(${protocolVal}, protocol),
-          changeover_restriction = COALESCE(${restrictionVal}, changeover_restriction),
-          verification_test = COALESCE(${testVal}, verification_test),
-          status = COALESCE(${statVal}, status),
-          updated_at = NOW()
-        WHERE id::text = ${id} OR rule_id = ${id} OR allergen_id = ${id}
-      `);
-    } catch (err: any) {
-      console.warn("DB updateAllergenRule error:", err.message);
-    }
-
-    const idx = inMemoryAllergenRules.findIndex((a) => a.id === id || a.allergenId === id || a.ruleId === id);
-    if (idx !== -1) {
-      inMemoryAllergenRules[idx] = {
-        ...inMemoryAllergenRules[idx],
-        ...input,
-        allergenName: input.allergenName || inMemoryAllergenRules[idx].allergenName,
-      };
-      return inMemoryAllergenRules[idx];
-    }
-    return { id, ...input };
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to update an Allergen Rule.");
+    const protocolVal = input?.cleaningProtocol || input?.protocol || null;
+    const res = await db.execute(sql`
+      UPDATE public.allergen_rules
+      SET
+        allergen_name = COALESCE(${input?.allergenName || null}, allergen_name),
+        allergen_type = COALESCE(${input?.allergenType || null}, allergen_type),
+        sku_code = COALESCE(${input?.skuCode || null}, sku_code),
+        risk_level = COALESCE(${input?.riskLevel || null}, risk_level),
+        cleaning_protocol = COALESCE(${protocolVal}, cleaning_protocol),
+        protocol = COALESCE(${protocolVal}, protocol),
+        changeover_restriction = COALESCE(${input?.changeoverRestriction || null}, changeover_restriction),
+        verification_test = COALESCE(${input?.verificationTest || null}, verification_test),
+        status = COALESCE(${input?.status || null}, status),
+        updated_at = NOW()
+      WHERE tenant_id = ${tenantId}::uuid AND (id::text = ${id} OR rule_id = ${id} OR allergen_id = ${id})
+      RETURNING *
+    `);
+    const row = (res as any)?.rows?.[0];
+    if (!row) throw new NotFoundError("Allergen rule", "Allergen rule not found in your organization");
+    return this.mapAllergenRow(row);
   }
 
   async deleteAllergenRule(tenantId: string | undefined, id: string) {
-    try {
-      await db.execute(sql`DELETE FROM public.allergen_rules WHERE id::text = ${id} OR rule_id = ${id} OR allergen_id = ${id}`);
-    } catch (err: any) {
-      console.warn("DB deleteAllergenRule error:", err.message);
-    }
-
-    const idx = inMemoryAllergenRules.findIndex((a) => a.id === id || a.allergenId === id || a.ruleId === id);
-    if (idx !== -1) {
-      const deleted = inMemoryAllergenRules.splice(idx, 1);
-      return deleted[0];
-    }
+    if (!isUuidValue(tenantId)) throw new ValidationError("Valid organization tenant is required to delete an Allergen Rule.");
+    const res = await db.execute(sql`
+      DELETE FROM public.allergen_rules
+      WHERE tenant_id = ${tenantId}::uuid AND (id::text = ${id} OR rule_id = ${id} OR allergen_id = ${id})
+      RETURNING id
+    `);
+    if (!(res as any)?.rows?.length) throw new NotFoundError("Allergen rule", "Allergen rule not found in your organization");
     return { id, message: "Allergen rule deleted" };
   }
 
@@ -3770,7 +3850,7 @@ export class MasterDataService {
 
   async listAssets(tenantId: string | undefined, plantId?: string) {
     try {
-      const tId = tenantId || "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+      const tId = requireTenantId(tenantId);
       const isUuid = plantId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(plantId);
       let rows: any[];
       if (isUuid) {
@@ -3845,7 +3925,7 @@ export class MasterDataService {
   }
 
   async createAsset(tenantId: string | undefined, input: any) {
-    const tId = tenantId || "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tId = requireTenantId(tenantId);
     let plantId = input.plantId;
     let resolvedPlantName = input.plant ? String(input.plant).trim() : null;
     if (!plantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(plantId)) {
@@ -3862,7 +3942,7 @@ export class MasterDataService {
       }
       if (!plantId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(plantId)) {
         const p = await db.select({ id: plants.id, name: plants.name }).from(plants).limit(1);
-        plantId = p[0]?.id || "bead41e2-b735-41b8-bd00-bdba1682fb6a";
+        plantId = requirePlantRef(p[0]?.id);
         if (!resolvedPlantName && p[0]?.name) resolvedPlantName = p[0].name;
       }
     }
@@ -4328,68 +4408,27 @@ export class MasterDataService {
   }
 
   async createQualitySpec(tenantId: string | undefined, input: any) {
-    try {
-      let resolvedTenantId = tenantId;
-      if (!resolvedTenantId) {
-        const [t] = await db.select({ id: tenants.id }).from(tenants).limit(1);
-        resolvedTenantId = t?.id;
-      }
-      let skuId = input.skuId;
-      if (skuId && (!skuId.includes("-") || skuId.length !== 36)) {
-        const found = await db.select({ id: skus.id }).from(skus).where(or(eq(skus.skuCode, skuId), eq(skus.name, skuId))).limit(1);
-        if (found.length > 0) skuId = found[0].id;
-        else {
-          const [anySku] = await db.select({ id: skus.id }).from(skus).limit(1);
-          skuId = anySku?.id;
-        }
-      }
-      if (!skuId) {
-        const [anySku] = await db.select({ id: skus.id }).from(skus).limit(1);
-        skuId = anySku?.id;
-      }
-
-      const param = String(input.parameter || input.specificationTitle || "Specification").trim();
-      const target = String(input.target || "0");
-      const min = String(input.min || "0");
-      const max = String(input.max || "0");
-      const uom = String(input.uom || "").trim();
-      const targetNum = Number(target) || 0;
-      const minNum = Number(min) || 0;
-      const maxNum = Number(max) || 0;
-      const isCcp = Boolean(input.isCCP || (input.criticality || "").toLowerCase().includes("ccp"));
-
-      const res = await db.execute(sql`
-        INSERT INTO public.quality_specs (
-          tenant_id, sku_id, parameter_name, target_value, min_tolerance, max_tolerance, uom, is_ccp, created_at
-        ) VALUES (
-          ${resolvedTenantId || null}, ${skuId || null}, ${param}, ${targetNum}, ${minNum}, ${maxNum}, ${uom}, ${isCcp}, NOW()
-        ) RETURNING *
-      `);
-      const row = (res as any)?.rows?.[0] || (Array.isArray(res) ? res[0] : null);
-      const newId = row?.id ? String(row.id) : `QSP-${Date.now().toString().slice(-4)}`;
-
-      return {
-        id: newId,
-        specId: newId.slice(-8),
-        skuId: skuId ? String(skuId) : "",
-        parameter: param,
-        specificationTitle: param,
-        target,
-        min,
-        max,
-        uom,
-        criticality: isCcp ? "Critical CCP (HACCP-1)" : "Quality Spec",
-        isCCP: isCcp,
-        testMethod: input.testMethod || "Standard Instrument",
-        status: "Active",
-        approvalStatus: "Approved",
-        createdAt: row?.created_at || new Date().toISOString(),
-      };
-    } catch (err: any) {
-      console.error("DB createQualitySpec error:", err.message);
-      throw err;
-    }
+    const { qualityService } = await import("../quality/quality.service.js");
+    const row: any = await qualityService.insertStrictQualitySpec(tenantId, input);
+    return {
+      id: String(row.id),
+      specId: row.spec_id,
+      skuId: String(row.sku_id),
+      parameter: row.parameter_name,
+      specificationTitle: row.parameter_name,
+      target: row.target_value === null ? "" : String(row.target_value),
+      min: row.min_tolerance === null ? "" : String(row.min_tolerance),
+      max: row.max_tolerance === null ? "" : String(row.max_tolerance),
+      uom: row.uom || "",
+      criticality: row.is_ccp ? "Critical CCP (HACCP-1)" : "Quality Spec",
+      isCCP: Boolean(row.is_ccp),
+      testMethod: row.test_method || "",
+      status: "Active",
+      approvalStatus: "Approved",
+      createdAt: row.created_at,
+    };
   }
+
 
   async updateQualitySpec(tenantId: string | undefined, id: string, input: any) {
     try {
@@ -5178,7 +5217,7 @@ export class MasterDataService {
   // ==========================================
   async getStaffingAllocations(tenantId?: string) {
     try {
-      const activeTenantId = tenantId || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+      const activeTenantId = requireTenantId(tenantId);
       const { rows } = await pool.query('SELECT settings FROM tenants WHERE id = $1', [activeTenantId]);
       const settings = rows[0]?.settings || {};
       const allocations = Array.isArray(settings.staffing_allocations) ? settings.staffing_allocations : [];
@@ -5190,7 +5229,7 @@ export class MasterDataService {
   }
 
   async saveStaffingAllocation(tenantId: string | undefined, input: { id?: string; line: string; required: number; assigned: number; supervisor: string }) {
-    const activeTenantId = tenantId || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const activeTenantId = requireTenantId(tenantId);
     if (!input.line || !input.line.trim()) {
       throw new BusinessRuleError("Production Area / Line is required");
     }
@@ -5225,7 +5264,7 @@ export class MasterDataService {
   }
 
   async deleteStaffingAllocation(tenantId: string | undefined, id: string) {
-    const activeTenantId = tenantId || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const activeTenantId = requireTenantId(tenantId);
     const { rows } = await pool.query('SELECT settings FROM tenants WHERE id = $1', [activeTenantId]);
     const settings = rows[0]?.settings || {};
     let allocations = Array.isArray(settings.staffing_allocations) ? [...settings.staffing_allocations] : [];

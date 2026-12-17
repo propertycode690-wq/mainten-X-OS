@@ -1,4 +1,5 @@
 import { db, pool } from "../../config/database.js";
+import { randomUUID } from "node:crypto";
 import { notifyHandoff } from "../../shared/utils/notifyHandoff.js";
 import { inventoryLots, inventoryTransactions, warehouses, locationBins, goodsReceipts, shipmentOrders, suppliers, warehouseLocations, wmsReceiving, finishedGoods } from "../../db/schema/warehouse.js";
 import { lotGenealogies, recallEvents } from "../../db/schema/traceability.js";
@@ -10,11 +11,11 @@ import { plants } from "../../db/schema/tenants.js";
 import { customerOrders } from "../../db/schema/planning.js";
 import { documents, notifications } from "../../db/schema/common.js";
 import { users } from "../../db/schema/users.js";
-import { eq, and, or, isNull, sql, desc, inArray, ilike } from "drizzle-orm";
+import { eq, and, or, isNull, sql, desc, inArray, ilike, like } from "drizzle-orm";
 import { CreateLotInput, CreateTransactionInput } from "./warehouse.schema.js";
-import { NotFoundError, BusinessRuleError, ConflictError, ValidationError } from "../../shared/errors/AppError.js";
+import { NotFoundError, BusinessRuleError, ConflictError, ValidationError, ForbiddenError } from "../../shared/errors/AppError.js";
 
-import { isValidUuid } from "../../shared/utils/tenantContext.js";
+import { isValidUuid, requireTenantId, requirePlantRef, resolvePlantId } from "../../shared/utils/tenantContext.js";
 
 // Runtime Stores (Initialized clean for live database operations and real user transactions)
 let purchaseOrdersStore: any[] = [];
@@ -77,49 +78,54 @@ export class WarehouseService {
   }
 
   async listTransactions(tenantId: string, plantId?: string) {
+    const condition = isValidUuid(tenantId)
+      ? or(eq(inventoryTransactions.tenantId, tenantId), isNull(inventoryTransactions.tenantId))
+      : undefined;
     try {
-      const results = await db.query.inventoryTransactions.findMany({
-        where: eq(inventoryTransactions.tenantId, tenantId),
-        with: {
-          lot: {
+      const results = condition
+        ? await db.query.inventoryTransactions.findMany({
+            where: condition,
             with: {
-              sku: true,
+              lot: {
+                with: {
+                  sku: true,
+                },
+              },
             },
-          },
-        },
-        orderBy: [desc(inventoryTransactions.createdAt)],
-      });
+            orderBy: [desc(inventoryTransactions.createdAt)],
+          })
+        : await db.query.inventoryTransactions.findMany({
+            with: {
+              lot: {
+                with: {
+                  sku: true,
+                },
+              },
+            },
+            orderBy: [desc(inventoryTransactions.createdAt)],
+          });
       if (results && results.length > 0) return results;
-      return await db.select().from(inventoryTransactions).where(eq(inventoryTransactions.tenantId, tenantId));
+      return condition
+        ? await db.select().from(inventoryTransactions).where(condition).orderBy(desc(inventoryTransactions.createdAt))
+        : await db.select().from(inventoryTransactions).orderBy(desc(inventoryTransactions.createdAt));
     } catch (err) {
       console.warn("listTransactions query fallback:", err);
-      return await db.select().from(inventoryTransactions).where(eq(inventoryTransactions.tenantId, tenantId));
+      return condition
+        ? await db.select().from(inventoryTransactions).where(condition).orderBy(desc(inventoryTransactions.createdAt))
+        : [];
     }
   }
 
   async createLot(tenantId: string, plantId: string, input: CreateLotInput) {
-    let effectiveSkuId = input.skuId;
-    try {
-      if (!isValidUuid(effectiveSkuId)) {
-        const [foundSku] = await db.select().from(skus).where(eq(skus.tenantId, tenantId)).limit(1);
-        if (foundSku) effectiveSkuId = foundSku.id;
-        else {
-          const [anySku] = await db.select().from(skus).limit(1);
-          if (anySku) effectiveSkuId = anySku.id;
-        }
-      } else {
-        const [found] = await db.select().from(skus).where(eq(skus.id, effectiveSkuId)).limit(1);
-        if (!found) {
-          const [anySku] = await db.select().from(skus).limit(1);
-          if (anySku) effectiveSkuId = anySku.id;
-        }
-      }
-    } catch {
-      // Fallback
-    }
+    requireTenantId(tenantId);
+    if (!isValidUuid(input.skuId)) throw new ValidationError("A valid SKU is required to create a lot.");
+    const [ownedSku] = await db.select({ id: skus.id }).from(skus)
+      .where(and(eq(skus.id, input.skuId as string), eq(skus.tenantId, tenantId))).limit(1);
+    if (!ownedSku) throw new ValidationError("SKU was not found for this company.");
+    const effectiveSkuId = ownedSku.id;
 
-    const effectivePlantId = isValidUuid(plantId) ? plantId : (isValidUuid(tenantId) ? tenantId : "bead41e2-b735-41b8-bd00-bdba1682fb6a");
-    const effectiveTenantId = isValidUuid(tenantId) ? tenantId : "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const effectivePlantId = await resolvePlantId(tenantId, plantId);
+    const effectiveTenantId = requireTenantId(tenantId);
 
     const [lot] = await db
       .insert(inventoryLots)
@@ -326,7 +332,7 @@ export class WarehouseService {
   async getDashboardStats(tenantId: string, plantId?: string) {
     let lots: any[] = [];
     try {
-      lots = await db.select().from(inventoryLots).where(isValidUuid(tenantId) ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`);
+      lots = await db.select().from(inventoryLots).where(eq(inventoryLots.tenantId, requireTenantId(tenantId)));
     } catch (err) {
       console.warn("DB query inventoryLots fallback:", err);
     }
@@ -341,7 +347,7 @@ export class WarehouseService {
     let ordersCount = 0;
     let activePickListsCount = 0;
     try {
-      const orders = await db.select().from(shipmentOrders).where(isValidUuid(tenantId) ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`);
+      const orders = await db.select().from(shipmentOrders).where(eq(shipmentOrders.tenantId, requireTenantId(tenantId)));
       ordersCount = orders.filter(o => !["Dispatched", "Delivered", "Cancelled", "DISPATCHED", "DELIVERED", "CANCELLED"].includes(o.status)).length;
       activePickListsCount = orders.filter(o => ["Scheduled", "Staged", "Allocated", "Picking", "Ready to Ship"].includes(o.status)).length;
     } catch {
@@ -387,134 +393,138 @@ export class WarehouseService {
    * Decrements raw material lot inventory, prevents negative stock, logs transaction and audit.
    */
   async issueRawMaterialToProcessing(tenantId: string, plantId?: string, userId?: string, data: any = {}) {
-    await this.ensureWarehouseDataSeeded(tenantId, plantId);
-
-    const lotIdentifier = data.lotId || data.lotNumber;
-    if (!lotIdentifier) {
-      throw new BusinessRuleError("Raw material lot ID or lotNumber is required");
-    }
-
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required to issue raw material.");
+    const lotIdentifier = String(data.lotId || data.lotNumber || "").trim();
+    if (!lotIdentifier) throw new ValidationError("Raw material lot ID or lotNumber is required");
     const qty = Number(data.quantity || data.qty);
-    if (!qty || qty <= 0) {
-      throw new BusinessRuleError("Valid quantity greater than zero is required");
-    }
+    if (!Number.isFinite(qty) || qty <= 0) throw new ValidationError("Valid quantity greater than zero is required");
+    const reference = String(data.batchNumber || data.batchId || data.orderNumber || data.orderId || "").trim();
+    if (!reference) throw new ValidationError("A production order or batch reference is required to issue raw material.");
 
-    // Find raw material lot
-    let [lot] = await db
-      .select()
-      .from(inventoryLots)
-      .where(
-        and(
-          isValidUuid(tenantId) ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
-          or(isValidUuid(lotIdentifier) ? eq(inventoryLots.id, lotIdentifier) : sql`1=0`, eq(inventoryLots.lotNumber, lotIdentifier))
-        )
-      )
-      .limit(1);
-
-    if (!lot) {
-      // Try global lookup fallback
-      [lot] = await db
-        .select()
-        .from(inventoryLots)
-        .where(or(isValidUuid(lotIdentifier) ? eq(inventoryLots.id, lotIdentifier) : sql`1=0`, eq(inventoryLots.lotNumber, lotIdentifier)))
-        .limit(1);
-    }
-
-    if (!lot) {
-      throw new NotFoundError(`Raw Material Lot '${lotIdentifier}'`);
-    }
-
-    if (lot.status === "QUARANTINED" || lot.status === "REJECTED") {
-      throw new BusinessRuleError(`Cannot issue Lot ${lot.lotNumber}: Lot is currently locked under ${lot.status} hold.`);
-    }
-
-    const currentQty = Number(lot.currentQuantity || 0);
-    if (currentQty < qty) {
-      throw new BusinessRuleError(
-        `Insufficient inventory balance: Lot ${lot.lotNumber} has ${currentQty} ${lot.uom} available. Cannot issue ${qty} ${lot.uom} (Negative stock prevented).`
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      // The issue target must be a real production order or batch of this company.
+      const orderRes = await client.query(
+        `SELECT id, order_number FROM public.production_orders
+          WHERE tenant_id = $1 AND (id::text = $2 OR LOWER(order_number) = LOWER($2)) LIMIT 1`,
+        [tenantId, reference]
       );
-    }
+      let orderId: string | null = orderRes.rows[0]?.id || null;
+      let referenceType = "PRODUCTION_ORDER";
+      let referenceId: string = orderRes.rows[0]?.order_number || reference;
+      if (!orderId) {
+        const batchRes = await client.query(
+          `SELECT b.id, b.batch_number, b.production_order_id AS order_id FROM public.batches b
+            WHERE b.tenant_id = $1 AND (b.id::text = $2 OR LOWER(b.batch_number) = LOWER($2)) LIMIT 1`,
+          [tenantId, reference]
+        );
+        if (!batchRes.rows[0]) throw new NotFoundError("Production order or batch", `"${reference}" was not found for this company.`);
+        orderId = batchRes.rows[0].order_id || null;
+        referenceType = "PROCESSING_BATCH";
+        referenceId = batchRes.rows[0].batch_number;
+      }
 
-    const batchNumber = data.batchNumber || data.batchId || "BAT-2026-0885";
-
-    // Duplicate check
-    const duplicateWindowMs = 15000;
-    const recentTx = await db
-      .select()
-      .from(inventoryTransactions)
-      .where(
-        and(
-          eq(inventoryTransactions.lotId, lot.id),
-          eq(inventoryTransactions.type, "CONSUMPTION"),
-          eq(inventoryTransactions.referenceId, batchNumber)
-        )
-      )
-      .orderBy(desc(inventoryTransactions.createdAt))
-      .limit(1);
-
-    if (recentTx.length > 0 && (Date.now() - new Date(recentTx[0].createdAt).getTime()) < duplicateWindowMs) {
-      throw new BusinessRuleError(
-        `Duplicate movement rejected: An identical consumption for Lot ${lot.lotNumber} to Batch ${batchNumber} occurred moments ago.`
+      const lotRes = await client.query(
+        `SELECT * FROM public.inventory_lots
+          WHERE tenant_id = $1 AND (id::text = $2 OR lot_number = $2)
+          LIMIT 1 FOR UPDATE`,
+        [tenantId, lotIdentifier]
       );
+      const lot = lotRes.rows[0];
+      if (!lot) throw new NotFoundError(`Raw Material Lot '${lotIdentifier}'`);
+      const lotStatus = String(lot.status || "").toUpperCase();
+      if (!["RELEASED", "AVAILABLE", "ACTIVE", "APPROVED"].includes(lotStatus)) {
+        throw new BusinessRuleError(`Cannot issue Lot ${lot.lot_number}: lot status is ${lotStatus || "UNKNOWN"}; only QA-released stock can be issued.`);
+      }
+      if (lot.expiry_date && new Date(lot.expiry_date).getTime() < new Date(new Date().toDateString()).getTime()) {
+        throw new BusinessRuleError(`Cannot issue Lot ${lot.lot_number}: material expired on ${new Date(lot.expiry_date).toISOString().slice(0, 10)}.`);
+      }
+
+      const currentQty = Number(lot.current_quantity || 0);
+      const lotReserved = Number(lot.reserved_quantity || 0);
+      // Stock reserved by this order on this lot may be issued; stock reserved by other orders may not.
+      let ownReservation: any = null;
+      const resvTable = await client.query(`SELECT to_regclass('public.raw_material_reservations') AS t`);
+      if (orderId && resvTable.rows[0]?.t) {
+        const resv = await client.query(
+          `SELECT id, GREATEST(0, reserved_quantity - COALESCE(issued_quantity, 0)) AS outstanding FROM public.raw_material_reservations
+            WHERE tenant_id = $1 AND processing_order_id = $2 AND sku_id = $3
+            ORDER BY created_at DESC LIMIT 1`,
+          [tenantId, orderId, lot.sku_id]
+        );
+        ownReservation = resv.rows[0] || null;
+      }
+      const ownReservedOnLot = ownReservation ? Math.min(lotReserved, Number(ownReservation.outstanding || 0)) : 0;
+      const issuable = currentQty - lotReserved + ownReservedOnLot;
+      if (qty > issuable) {
+        throw new BusinessRuleError(
+          `Insufficient issuable balance: Lot ${lot.lot_number} has ${Math.max(0, issuable)} ${lot.uom} free to issue (on hand ${currentQty}, reserved for other orders ${lotReserved - ownReservedOnLot}).`
+        );
+      }
+
+      const releaseReserved = Math.min(ownReservedOnLot, qty);
+      const newQty = currentQty - qty;
+      await client.query(
+        `UPDATE public.inventory_lots
+            SET current_quantity = $1::numeric, reserved_quantity = GREATEST(0, reserved_quantity - $2::numeric),
+                status = CASE WHEN $1::numeric <= 0 THEN 'DEPLETED' ELSE status END, updated_at = NOW()
+          WHERE id = $3 AND tenant_id = $4`,
+        [newQty, releaseReserved, lot.id, tenantId]
+      );
+      if (ownReservation && releaseReserved > 0) {
+        await client.query(
+          `UPDATE public.raw_material_reservations
+              SET issued_quantity = COALESCE(issued_quantity, 0) + $1::numeric,
+                  status = CASE WHEN COALESCE(issued_quantity, 0) + $1::numeric >= reserved_quantity THEN 'ISSUED' ELSE 'PARTIALLY_ISSUED' END,
+                  updated_at = NOW()
+            WHERE id = $2`,
+          [releaseReserved, ownReservation.id]
+        );
+      }
+
+      const txRes = await client.query(
+        `INSERT INTO public.inventory_transactions
+           (tenant_id, plant_id, lot_id, type, quantity, uom, reference_type, reference_id, notes, performed_by)
+         VALUES ($1, $2, $3, 'CONSUMPTION', $4, $5, $6, $7, $8, $9)
+         RETURNING id`,
+        [
+          tenantId, lot.plant_id || (isValidUuid(plantId) ? plantId : null), lot.id, qty.toString(), data.uom || lot.uom || "KG",
+          referenceType, `${referenceId}:${lot.lot_number}:${randomUUID().slice(0, 8)}`,
+          data.notes || `Issued ${qty} ${lot.uom} from ${lot.lot_number} to ${referenceId}`,
+          isValidUuid(userId) ? userId : null,
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO public.audit_logs (tenant_id, plant_id, user_id, action, entity_type, entity_id, old_values, new_values, created_at)
+         VALUES ($1, $2, $3, 'RAW_MATERIAL_ISSUE', $4, $5, $6::jsonb, $7::jsonb, NOW())`,
+        [
+          tenantId, lot.plant_id || null, isValidUuid(userId) ? userId : null, referenceType, referenceId,
+          JSON.stringify({ lotNumber: lot.lot_number, onHand: currentQty }),
+          JSON.stringify({ lotNumber: lot.lot_number, issuedQuantity: qty, remainingBalance: newQty, transactionId: txRes.rows[0].id }),
+        ]
+      );
+      await client.query("COMMIT");
+
+      return {
+        success: true,
+        transactionId: txRes.rows[0].id,
+        lotNumber: lot.lot_number,
+        batchNumber: referenceId,
+        referenceType,
+        issuedQuantity: qty,
+        uom: lot.uom,
+        remainingBalance: newQty,
+        status: newQty <= 0 ? "DEPLETED" : lot.status,
+        message: `Issued ${qty} ${lot.uom} from Lot ${lot.lot_number} to ${referenceId}.`,
+      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => null);
+      throw err;
+    } finally {
+      client.release();
     }
-
-    const newQty = currentQty - qty;
-    const effectivePlantId: string = (isValidUuid(plantId) && plantId) ? plantId : (lot.plantId || "00000000-0000-0000-0000-000000000001");
-    const effectiveTenantId: string = (isValidUuid(tenantId) && tenantId) ? tenantId : (lot.tenantId || "00000000-0000-0000-0000-000000000001");
-
-    // Deduct stock
-    await db
-      .update(inventoryLots)
-      .set({
-        currentQuantity: newQty.toString(),
-        status: newQty === 0 ? "DEPLETED" : lot.status,
-        updatedAt: new Date(),
-      })
-      .where(eq(inventoryLots.id, lot.id));
-
-    // Record inventory transaction
-    const [tx] = await db
-      .insert(inventoryTransactions)
-      .values({
-        tenantId: effectiveTenantId,
-        plantId: effectivePlantId,
-        lotId: lot.id,
-        type: "CONSUMPTION",
-        quantity: qty.toString(),
-        uom: data.uom || lot.uom || "Units",
-        referenceType: "PROCESSING_BATCH",
-        referenceId: batchNumber,
-        notes: data.notes || `Issued for processing batch ${batchNumber}`,
-        performedBy: isValidUuid(userId) ? userId : null,
-      })
-      .returning();
-
-    // Audit log
-    if (isValidUuid(effectiveTenantId)) {
-      await db.insert(auditLogs).values({
-        tenantId: effectiveTenantId,
-        plantId: effectivePlantId,
-        userId: isValidUuid(userId) ? userId : null,
-        action: "RAW_MATERIAL_ISSUE",
-        entityType: "ProcessingBatch",
-        entityId: batchNumber,
-        oldValues: { lotNumber: lot.lotNumber, availableBalance: currentQty },
-        newValues: { lotNumber: lot.lotNumber, issuedQuantity: qty, remainingBalance: newQty, transactionId: tx.id },
-        createdAt: new Date(),
-      }).catch(e => console.warn("auditLog error:", e));
-    }
-
-    return {
-      success: true,
-      transactionId: tx.id,
-      lotNumber: lot.lotNumber,
-      batchNumber,
-      issuedQuantity: qty,
-      uom: lot.uom,
-      remainingBalance: newQty,
-      status: newQty === 0 ? "DEPLETED" : lot.status,
-      message: `Successfully issued ${qty} ${lot.uom} from Lot ${lot.lotNumber} into Processing Batch ${batchNumber}.`
-    };
   }
 
   /**
@@ -531,7 +541,7 @@ export class WarehouseService {
         .from(inventoryLots)
         .where(
           and(
-            isValidUuid(tenantId) ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+            eq(inventoryLots.tenantId, requireTenantId(tenantId)),
             or(
               eq(inventoryLots.lotType, "WIP_SEMI_FINISHED"),
               eq(inventoryLots.lotType, "SEMI_FINISHED"),
@@ -551,7 +561,7 @@ export class WarehouseService {
         .from(warehouseLocations)
         .where(
           and(
-            isValidUuid(tenantId) ? eq(warehouseLocations.tenantId, tenantId) : sql`1=1`,
+            eq(warehouseLocations.tenantId, requireTenantId(tenantId)),
             or(
               ilike(warehouseLocations.location, "%Tank%"),
               ilike(warehouseLocations.location, "%Silo%"),
@@ -604,19 +614,13 @@ export class WarehouseService {
     const uom = data.uom || "Liters";
     const tankNumber = data.tankNumber || "Tank T-01";
 
-    let [sku] = await db.select().from(skus).where(eq(skus.tenantId, tenantId)).limit(1);
-    if (!sku) {
-      const [anySku] = await db.select().from(skus).limit(1);
-      sku = anySku;
-    }
-    const targetSkuId: string = sku?.id || "00000000-0000-0000-0000-000000000001";
-
-    let effectivePlantId: string = (isValidUuid(plantId) && plantId) ? plantId : "";
-    if (!effectivePlantId) {
-      const pRows = await db.select().from(plants).where(eq(plants.tenantId, tenantId)).limit(1);
-      effectivePlantId = pRows[0]?.id || "00000000-0000-0000-0000-000000000001";
-    }
-    const effectiveTenantId: string = isValidUuid(tenantId) ? tenantId : "00000000-0000-0000-0000-000000000001";
+    requireTenantId(tenantId);
+    if (!isValidUuid(data.skuId)) throw new ValidationError("A valid SKU is required to register a WIP lot.");
+    const [sku] = await db.select().from(skus).where(and(eq(skus.id, data.skuId), eq(skus.tenantId, tenantId))).limit(1);
+    if (!sku) throw new ValidationError("SKU was not found for this company.");
+    const targetSkuId: string = sku.id;
+    const effectivePlantId: string = await resolvePlantId(tenantId, plantId);
+    const effectiveTenantId: string = tenantId;
 
     const [wipLot] = await db
       .insert(inventoryLots)
@@ -713,7 +717,7 @@ export class WarehouseService {
       .from(inventoryLots)
       .where(
         and(
-          isValidUuid(tenantId) ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+          eq(inventoryLots.tenantId, requireTenantId(tenantId)),
           or(isValidUuid(lotIdentifier) ? eq(inventoryLots.id, lotIdentifier) : sql`1=0`, eq(inventoryLots.lotNumber, lotIdentifier))
         )
       )
@@ -767,8 +771,9 @@ export class WarehouseService {
     }
 
     const newQty = currentQty - qty;
-    const effectivePlantId: string = (isValidUuid(plantId) && plantId) ? plantId : (lot.plantId || "00000000-0000-0000-0000-000000000001");
-    const effectiveTenantId: string = (isValidUuid(tenantId) && tenantId) ? tenantId : (lot.tenantId || "00000000-0000-0000-0000-000000000001");
+    const effectiveTenantId: string = requireTenantId(tenantId);
+    if (lot.tenantId !== effectiveTenantId) throw new NotFoundError(`Lot '${lot.lotNumber}'`);
+    const effectivePlantId: string = requirePlantRef(lot.plantId || (isValidUuid(plantId) ? plantId : null));
 
     // Deduct stock
     await db
@@ -853,7 +858,7 @@ export class WarehouseService {
         .from(inventoryTransactions)
         .leftJoin(inventoryLots, eq(inventoryTransactions.lotId, inventoryLots.id))
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
-        .where(isValidUuid(tenantId) ? eq(inventoryTransactions.tenantId, tenantId) : sql`1=1`)
+        .where(eq(inventoryTransactions.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(inventoryTransactions.createdAt))
         .limit(100);
     } catch (err) {
@@ -926,18 +931,8 @@ export class WarehouseService {
     const qaStatus = data.qaStatus?.trim() || "QA Released";
     const destination = data.destination?.trim() || "Commercial Logistics Hub";
 
-    let resolvedTenantId: string = isValidUuid(tenantId) ? tenantId : "";
-    let resolvedPlantId: string = (isValidUuid(plantId) && plantId) ? plantId : "";
-
-    if (!resolvedTenantId || !resolvedPlantId) {
-      const [firstPlant] = await db.select().from(plants).limit(1);
-      if (firstPlant) {
-        resolvedTenantId = resolvedTenantId || firstPlant.tenantId;
-        resolvedPlantId = resolvedPlantId || firstPlant.id;
-      }
-    }
-    resolvedTenantId = resolvedTenantId || "00000000-0000-0000-0000-000000000001";
-    resolvedPlantId = resolvedPlantId || "00000000-0000-0000-0000-000000000001";
+    const resolvedTenantId: string = requireTenantId(tenantId);
+    const resolvedPlantId: string = await resolvePlantId(resolvedTenantId, plantId);
 
     // 1. Insert into finished_goods table
     const [fgRecord] = await db
@@ -963,11 +958,9 @@ export class WarehouseService {
       .returning();
 
     // 2. Insert into inventory_lots so Warehouse balance reflects this finished good
-    let [targetSku] = await db.select().from(skus).where(eq(skus.skuCode, skuCode)).limit(1);
-    if (!targetSku) {
-      [targetSku] = await db.select().from(skus).limit(1);
-    }
-    const targetSkuId: string = targetSku?.id || "00000000-0000-0000-0000-000000000001";
+    const [targetSku] = await db.select().from(skus).where(and(eq(skus.tenantId, resolvedTenantId), eq(skus.skuCode, skuCode))).limit(1);
+    if (!targetSku) throw new ValidationError(`SKU '${skuCode}' was not found for this company.`);
+    const targetSkuId: string = targetSku.id;
 
     const qtyNumMatch = quantityStr.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
     const parsedPalletQty = qtyNumMatch ? Math.max(1, Number(qtyNumMatch[1])) : 1;
@@ -1082,11 +1075,11 @@ export class WarehouseService {
 
     const [kpis, lots, rawMovements, packagingMovements, wipData, batchesList] = await Promise.all([
       this.getDashboardStats(tenantId, plantId),
-      db.select().from(inventoryLots).where(isValidUuid(tenantId) ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`),
+      db.select().from(inventoryLots).where(eq(inventoryLots.tenantId, requireTenantId(tenantId))),
       this.getSeparatedMovements(tenantId, plantId, "processing"),
       this.getSeparatedMovements(tenantId, plantId, "packaging"),
       this.getWipLots(tenantId, plantId),
-      db.select().from(batches).where(isValidUuid(tenantId) ? eq(batches.tenantId, tenantId) : sql`1=1`).limit(10),
+      db.select().from(batches).where(eq(batches.tenantId, requireTenantId(tenantId))).limit(10),
     ]);
 
     const rawMaterials = lots.filter(l => l.lotType === "RAW_MATERIAL");
@@ -1098,7 +1091,7 @@ export class WarehouseService {
       fgTableList = await db
         .select()
         .from(finishedGoods)
-        .where(isValidUuid(tenantId) ? eq(finishedGoods.tenantId, tenantId) : sql`1=1`)
+        .where(eq(finishedGoods.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(finishedGoods.createdAt))
         .limit(10);
     } catch {}
@@ -1298,11 +1291,11 @@ export class WarehouseService {
   }
 
   async receiveFromPurchaseOrder(tenantId: string, plantId: string, input: any) {
-    const effectiveTenantId = isValidUuid(tenantId) ? tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const effectiveTenantId = requireTenantId(tenantId);
     let effectivePlantId = isValidUuid(plantId) ? plantId : "";
     if (!effectivePlantId) {
       const pRows = await db.select().from(plants).where(eq(plants.tenantId, effectiveTenantId)).limit(1);
-      effectivePlantId = pRows[0]?.id || "6869789b-32d4-4911-bf29-74a9e338f14a";
+      effectivePlantId = requirePlantRef(pRows[0]?.id);
     }
 
     const poNumber = String(input.poNumber || "").trim();
@@ -1455,7 +1448,7 @@ export class WarehouseService {
     }
 
     const grnNumber = String(
-      input.grnNumber || `GRN-${poNumber.replace(/[^A-Z0-9-]/gi, "")}-${Date.now().toString().slice(-5)}`
+      input.grnNumber || `GRN-${poNumber.replace(/[^A-Z0-9-]/gi, "")}-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 4).toUpperCase()}`
     ).trim();
 
     const rawQa = String(input.qaStatus || "Pending Inspection").trim();
@@ -1471,6 +1464,21 @@ export class WarehouseService {
     const truckNumber = String(input.truckNumber || input.trailerNo || "").trim();
     const bolNumber = String(input.bolNumber || "").trim();
     const temperature = String(input.temperature || input.tempCheck || "").trim();
+
+    // Expiry: use the supplier-declared expiry when provided, otherwise derive it from the
+    // Item Master shelf life. Expiry drives FEFO, MRP availability and dispatch blocking.
+    let expiryDate: Date | null = null;
+    const rawExpiry = input.expiryDate || input.expiry || input.bestBefore;
+    if (rawExpiry) {
+      const parsed = new Date(rawExpiry);
+      if (Number.isNaN(parsed.getTime())) throw new ValidationError("Expiry date is not a valid date.");
+      if (parsed.getTime() < Date.now() - 86400000) {
+        throw new BusinessRuleError(`Material with expiry ${parsed.toISOString().slice(0, 10)} is already expired and cannot be received.`);
+      }
+      expiryDate = parsed;
+    } else if (Number((matchedSku as any).shelfLifeDays) > 0) {
+      expiryDate = new Date(Date.now() + Number((matchedSku as any).shelfLifeDays) * 86400000);
+    }
 
     // 5. Execute atomic receiving transaction: inventory_lots + inventory_transactions + goods_receipts + PO update
     const updatedPoLines = poLines.map((l, idx) => {
@@ -1506,6 +1514,7 @@ export class WarehouseService {
           reservedQuantity: "0.00",
           uom: unit,
           receivedDate: new Date(),
+          expiryDate,
           status: lotStatus,
         })
         .returning();
@@ -1521,7 +1530,9 @@ export class WarehouseService {
         previousQuantity: "0",
         remainingQuantity: receivingQty.toString(),
         referenceType: "PO_RECEIPT",
-        referenceId: poNumber,
+        // One transaction per goods receipt: the PO number alone allowed only ONE receipt per PO
+        // (unique index on reference), so a second line / partial delivery failed with HTTP 500.
+        referenceId: grnNumber,
         notes: `PO ${poNumber} receipt (${grnNumber}) from ${supplierName} — QA: ${rawQa}`,
       });
 
@@ -1558,7 +1569,7 @@ export class WarehouseService {
         .returning();
 
       if (lotStatus === "QUARANTINED") {
-        const ncrCode = `NCR-RCV-${Date.now().toString().slice(-5)}`;
+        const ncrCode = `NCR-RCV-${randomUUID().slice(0, 8).toUpperCase()}`;
         await tx.insert(ncrs).values({
           tenantId: effectiveTenantId,
           plantId: effectivePlantId,
@@ -1575,7 +1586,7 @@ export class WarehouseService {
         await tx.insert(qualityHolds).values({
           tenantId: effectiveTenantId,
           plantId: effectivePlantId,
-          holdId: `HLD-RCV-${Date.now().toString().slice(-5)}`,
+          holdId: `HLD-RCV-${randomUUID().slice(0, 8).toUpperCase()}`,
           lotNumber,
           batch: lotNumber,
           reason: `Receiving QA Quarantine (${rawQa}) — ${matchedSku.name}`,
@@ -1697,8 +1708,8 @@ export class WarehouseService {
     let lots: any[] = [];
     let skuList: any[] = [];
     try {
-      lots = await db.select().from(inventoryLots).where(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`).catch(() => []);
-      skuList = await db.select().from(skus).where(validTenant ? eq(skus.tenantId, tenantId) : sql`1=1`).catch(() => []);
+      lots = await db.select().from(inventoryLots).where(eq(inventoryLots.tenantId, requireTenantId(tenantId))).catch(() => []);
+      skuList = await db.select().from(skus).where(eq(skus.tenantId, requireTenantId(tenantId))).catch(() => []);
     } catch (e) {}
 
     const qtyBySku = new Map<string, number>();
@@ -1788,7 +1799,7 @@ export class WarehouseService {
         .from(shipmentOrders)
         .where(
           and(
-            validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
             or(
               eq(shipmentOrders.status, "Ready to Ship"),
               eq(shipmentOrders.status, "Packed"),
@@ -1909,11 +1920,11 @@ export class WarehouseService {
     let matchedSup: any = null;
     try {
       if (input.supplierId) {
-        const [sup] = await db.select().from(suppliers).where(eq(suppliers.id, String(input.supplierId))).limit(1);
+        const [sup] = await db.select().from(suppliers).where(and(eq(suppliers.id, String(input.supplierId)), eq(suppliers.tenantId, tenantId))).limit(1);
         matchedSup = sup;
       }
       if (!matchedSup && input.supplierName) {
-        const [sup] = await db.select().from(suppliers).where(ilike(suppliers.name, String(input.supplierName).trim())).limit(1);
+        const [sup] = await db.select().from(suppliers).where(and(ilike(suppliers.name, String(input.supplierName).trim()), eq(suppliers.tenantId, tenantId))).limit(1);
         matchedSup = sup;
       }
     } catch {}
@@ -2232,11 +2243,14 @@ export class WarehouseService {
   }
 
   async createSupplier(tenantId: string, input: any) {
-    const supId = input.id || `SUP-${Math.floor(100 + Math.random() * 900)}`;
-    const supCode = input.supplierCode || `VND-${(input.name || "SUP").substring(0, 3).toUpperCase()}-${Math.floor(10 + Math.random() * 90)}`;
+    if (!isValidUuid(tenantId)) throw new ValidationError("Tenant context is required to create a supplier.");
+    if (!input?.name || String(input.name).trim().length < 2) throw new ValidationError("Supplier name is required.");
+    // suppliers.id is a global primary key: SUP-100..999 collided across companies.
+    const supId = `SUP-${randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
+    const supCode = input.supplierCode || input.code || `VND-${(input.name || "SUP").substring(0, 3).toUpperCase()}-${randomUUID().slice(0, 4).toUpperCase()}`;
     const newRecord = {
       id: supId,
-      tenantId: isValidUuid(tenantId) ? tenantId : null,
+      tenantId,
       supplierCode: supCode,
       name: input.name,
       category: input.category || "Raw Material Concentrate",
@@ -2246,9 +2260,9 @@ export class WarehouseService {
       qualityAcceptanceRate: input.qualityAcceptanceRate !== undefined ? String(input.qualityAcceptanceRate) : "0.00",
       avgLeadTimeDays: input.avgLeadTimeDays !== undefined ? String(input.avgLeadTimeDays) : "0.00",
       riskRating: input.riskRating || "Low Risk",
-      contactPerson: input.contactPerson || "",
-      contactEmail: input.contactEmail || "",
-      contactPhone: input.contactPhone || "",
+      contactPerson: input.contactPerson || input.contactName || "",
+      contactEmail: input.contactEmail || input.email || "",
+      contactPhone: input.contactPhone || input.phone || "",
       lastOrder: input.lastOrder || "No POs yet",
       openOrdersCount: input.openOrdersCount ?? 0,
       activeContractsCount: input.activeContractsCount ?? 0,
@@ -2259,7 +2273,7 @@ export class WarehouseService {
   }
 
   async updateSupplier(tenantId: string, id: string, input: any) {
-    const [existing] = await db.select().from(suppliers).where(eq(suppliers.id, id));
+    const [existing] = await db.select().from(suppliers).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
     if (!existing) throw new NotFoundError(`Supplier ${id}`);
 
     const updates: any = { updatedAt: new Date() };
@@ -2276,30 +2290,32 @@ export class WarehouseService {
     if (input.otifScore !== undefined) updates.otifScore = String(input.otifScore);
     if (input.qualityAcceptanceRate !== undefined) updates.qualityAcceptanceRate = String(input.qualityAcceptanceRate);
 
-    await db.update(suppliers).set(updates).where(eq(suppliers.id, id));
-    const [updated] = await db.select().from(suppliers).where(eq(suppliers.id, id));
-    return updated || { id, ...input };
+    await db.update(suppliers).set(updates).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
+    const [updated] = await db.select().from(suppliers).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
+    if (!updated) throw new NotFoundError(`Supplier ${id}`);
+    return updated;
   }
 
   async toggleSupplierStatus(tenantId: string, id: string) {
-    const [sup] = await db.select().from(suppliers).where(eq(suppliers.id, id));
+    const [sup] = await db.select().from(suppliers).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
     if (!sup) throw new NotFoundError(`Supplier ${id}`);
 
     const nextStatus = sup.status === "Active" ? "Inactive" : "Active";
-    await db.update(suppliers).set({ status: nextStatus, updatedAt: new Date() }).where(eq(suppliers.id, id));
+    await db.update(suppliers).set({ status: nextStatus, updatedAt: new Date() }).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
     return { ...sup, status: nextStatus };
   }
 
   async deleteSupplier(tenantId: string, id: string) {
-    const [sup] = await db.select().from(suppliers).where(eq(suppliers.id, id));
+    const [sup] = await db.select().from(suppliers).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
     if (!sup) throw new NotFoundError(`Supplier ${id}`);
-    await db.delete(suppliers).where(eq(suppliers.id, id));
+    await db.delete(suppliers).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
     return { success: true, message: `Supplier ${id} deleted successfully` };
   }
 
   async getSupplierScorecard(tenantId: string, id: string) {
-    const [sup] = await db.select().from(suppliers).where(eq(suppliers.id, id));
-    const finalSup = sup || { id, name: id || "Supplier Partner", supplierCode: "VND-GEN" };
+    const [sup] = await db.select().from(suppliers).where(and(eq(suppliers.id, id), eq(suppliers.tenantId, tenantId)));
+    if (!sup) throw new NotFoundError(`Supplier ${id}`);
+    const finalSup = sup;
 
     return {
       success: true,
@@ -2373,7 +2389,7 @@ export class WarehouseService {
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
         .where(
           and(
-            validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+            eq(inventoryLots.tenantId, requireTenantId(tenantId)),
             isNull(inventoryLots.locationBinId),
             sql`CAST(${inventoryLots.currentQuantity} AS numeric) > 0`,
             sql`${inventoryLots.status} != 'DEPLETED'`
@@ -2432,7 +2448,7 @@ export class WarehouseService {
       const allShipments = await db
         .select()
         .from(shipmentOrders)
-        .where(validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`)
+        .where(eq(shipmentOrders.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(shipmentOrders.createdAt))
         .limit(30);
 
@@ -2452,7 +2468,7 @@ export class WarehouseService {
       const fgStaged = await db
         .select()
         .from(finishedGoods)
-        .where(validTenant ? eq(finishedGoods.tenantId, tenantId) : sql`1=1`)
+        .where(eq(finishedGoods.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(finishedGoods.createdAt))
         .limit(15);
 
@@ -2558,48 +2574,68 @@ export class WarehouseService {
     return { success: true, message: `Receiving record ${id} deleted successfully` };
   }
 
-  async inspectAndAccept(tenantId: string, input: any) {
+  async inspectAndAccept(tenantId: string, input: any, actor: { role?: string; userId?: string; name?: string } = {}) {
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required for inbound inspection.");
     const lotNumber = String(input.lotNumber || input.lot || "").trim();
-    const rawDecision = String(input.qaStatus || input.decision || "Released").trim();
-    const isRejected = ["rejected", "quarantined", "hold", "fail"].includes(rawDecision.toLowerCase());
+    if (!lotNumber) throw new ValidationError("Lot number is required for inbound inspection.");
+    // The inspection decision must be explicit: a missing decision used to default to "Released".
+    const rawDecision = String(input.qaStatus || input.decision || "").trim().toLowerCase();
+    const releaseWords = ["released", "release", "accepted", "accept", "approved", "pass", "passed"];
+    const rejectWords = ["rejected", "reject", "quarantined", "quarantine", "hold", "fail", "failed"];
+    if (!releaseWords.includes(rawDecision) && !rejectWords.includes(rawDecision)) {
+      throw new ValidationError("Inspection decision is required: use 'Released' or 'Rejected'.");
+    }
+    const isRejected = rejectWords.includes(rawDecision);
     const nextLotStatus = isRejected ? "QUARANTINED" : "RELEASED";
-    const validTenant = isValidUuid(tenantId) ? tenantId : undefined;
 
-    if (lotNumber) {
-      const lotCond = validTenant
-        ? and(eq(inventoryLots.tenantId, validTenant), eq(inventoryLots.lotNumber, lotNumber))
-        : eq(inventoryLots.lotNumber, lotNumber);
-      const [updatedLot] = await db
-        .update(inventoryLots)
-        .set({ status: nextLotStatus, updatedAt: new Date() })
-        .where(lotCond)
-        .returning();
+    const [lot] = await db
+      .select()
+      .from(inventoryLots)
+      .where(and(eq(inventoryLots.tenantId, tenantId), eq(inventoryLots.lotNumber, lotNumber)))
+      .limit(1);
+    if (!lot) throw new NotFoundError("Inventory Lot", `Lot "${lotNumber}" not found for QA inspection.`);
 
-      if (updatedLot) {
+    if (nextLotStatus === "RELEASED") {
+      // Releasing inbound material is a QA decision: warehouse staff may record a rejection, not a release.
+      const qaRoles = ["quality", "admin", "company_admin", "system_admin", "super_admin", "master_admin", "plant_manager"];
+      if (!qaRoles.includes(String(actor.role || "").toLowerCase())) {
+        throw new ForbiddenError("Only Quality may release inbound material after inspection.");
+      }
+      const activeHolds = await db
+        .select({ id: qualityHolds.id, holdId: qualityHolds.holdId })
+        .from(qualityHolds)
+        .where(and(eq(qualityHolds.tenantId, tenantId), eq(qualityHolds.lotNumber, lotNumber), sql`upper(${qualityHolds.status}) NOT IN ('RELEASED', 'DESTROYED', 'CLOSED')`));
+      // The receiving quarantine hold (HLD-RCV-*) exists precisely to await this inspection; any other hold
+      // (deviation, NCR, recall …) must be released through the Quality hold workflow first.
+      const otherHolds = activeHolds.filter((h) => !String(h.holdId || "").startsWith("HLD-RCV-"));
+      if (otherHolds.length > 0) {
+        throw new BusinessRuleError(`Lot ${lotNumber} is under an active Quality hold. QA must release the hold first.`);
+      }
+      if (activeHolds.length > 0) {
         await db
-          .update(goodsReceipts)
-          .set({ qaStatus: isRejected ? "Quarantined" : "Released" })
-          .where(eq(goodsReceipts.lotNumber, lotNumber))
-          .catch(() => null);
-
-        if (nextLotStatus === "RELEASED") {
-          await db
-            .update(qualityHolds)
-            .set({ status: "RELEASED" })
-            .where(eq(qualityHolds.lotNumber, lotNumber))
-            .catch(() => null);
-        }
-
-        return {
-          success: true,
-          lot: updatedLot,
-          qaStatus: isRejected ? "Quarantined" : "Released",
-          message: `Lot ${lotNumber} QA status updated to ${nextLotStatus}.`,
-        };
+          .update(qualityHolds)
+          .set({ status: "RELEASED", releasedAt: new Date(), updatedAt: new Date() })
+          .where(and(eq(qualityHolds.tenantId, tenantId), eq(qualityHolds.lotNumber, lotNumber), sql`${qualityHolds.holdId} LIKE 'HLD-RCV-%'`, sql`upper(${qualityHolds.status}) NOT IN ('RELEASED', 'DESTROYED', 'CLOSED')`));
       }
     }
 
-    throw new NotFoundError("Inventory Lot", `Lot "${lotNumber || input.id}" not found for QA inspection.`);
+    const [updatedLot] = await db
+      .update(inventoryLots)
+      .set({ status: nextLotStatus, updatedAt: new Date() })
+      .where(and(eq(inventoryLots.tenantId, tenantId), eq(inventoryLots.id, lot.id)))
+      .returning();
+
+    await db
+      .update(goodsReceipts)
+      .set({ qaStatus: isRejected ? "Quarantined" : "Released" })
+      .where(and(eq(goodsReceipts.tenantId, tenantId), eq(goodsReceipts.lotNumber, lotNumber)));
+
+    return {
+      success: true,
+      lot: updatedLot,
+      qaStatus: isRejected ? "Quarantined" : "Released",
+      message: `Lot ${lotNumber} QA status updated to ${nextLotStatus}.`,
+    };
   }
 
   async completePutAway(tenantId: string, input: any) {
@@ -2615,7 +2651,7 @@ export class WarehouseService {
       .from(inventoryLots)
       .where(
         and(
-          validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+          eq(inventoryLots.tenantId, requireTenantId(tenantId)),
           or(isValidUuid(lotRef) ? eq(inventoryLots.id, lotRef) : sql`1=0`, eq(inventoryLots.lotNumber, String(lotRef).trim()))
         )
       )
@@ -2633,7 +2669,7 @@ export class WarehouseService {
       .innerJoin(warehouses, eq(locationBins.warehouseId, warehouses.id))
       .where(
         and(
-          validTenant ? eq(warehouses.tenantId, tenantId) : sql`1=1`,
+          eq(warehouses.tenantId, requireTenantId(tenantId)),
           or(
             isValidUuid(cleanBin) ? eq(locationBins.id, cleanBin) : sql`1=0`,
             eq(locationBins.binCode, cleanBin)
@@ -3228,7 +3264,7 @@ export class WarehouseService {
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
         .where(
           and(
-            validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+            eq(inventoryLots.tenantId, requireTenantId(tenantId)),
             isNull(inventoryLots.locationBinId),
             sql`CAST(${inventoryLots.currentQuantity} AS numeric) > 0`,
             sql`${inventoryLots.status} != 'DEPLETED'`
@@ -3313,7 +3349,7 @@ export class WarehouseService {
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
         .where(
           and(
-            validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+            eq(inventoryLots.tenantId, requireTenantId(tenantId)),
             isNull(inventoryLots.locationBinId),
             sql`CAST(${inventoryLots.currentQuantity} AS numeric) > 0`,
             sql`${inventoryLots.status} != 'DEPLETED'`
@@ -3848,7 +3884,7 @@ export class WarehouseService {
         .from(inventoryTransactions)
         .leftJoin(inventoryLots, eq(inventoryTransactions.lotId, inventoryLots.id))
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
-        .where(and(validTenant ? eq(inventoryTransactions.tenantId, tenantId) : sql`1=1`, eq(inventoryTransactions.type, "CYCLE_COUNT")))
+        .where(and(eq(inventoryTransactions.tenantId, requireTenantId(tenantId)), eq(inventoryTransactions.type, "CYCLE_COUNT")))
         .orderBy(desc(inventoryTransactions.createdAt))
         .limit(15);
 
@@ -3861,7 +3897,7 @@ export class WarehouseService {
         })
         .from(inventoryLots)
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
-        .where(and(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`, sql`${inventoryLots.status} != 'DEPLETED'`))
+        .where(and(eq(inventoryLots.tenantId, requireTenantId(tenantId)), sql`${inventoryLots.status} != 'DEPLETED'`))
         .orderBy(desc(inventoryLots.createdAt))
         .limit(10);
 
@@ -3913,7 +3949,7 @@ export class WarehouseService {
       .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
       .where(
         and(
-          validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+          eq(inventoryLots.tenantId, requireTenantId(tenantId)),
           or(
             eq(inventoryLots.lotNumber, material),
             eq(skus.skuCode, material),
@@ -3999,7 +4035,7 @@ export class WarehouseService {
         .from(inventoryTransactions)
         .leftJoin(inventoryLots, eq(inventoryTransactions.lotId, inventoryLots.id))
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
-        .where(and(validTenant ? eq(inventoryTransactions.tenantId, tenantId) : sql`1=1`, eq(inventoryTransactions.type, "ADJUSTMENT")))
+        .where(and(eq(inventoryTransactions.tenantId, requireTenantId(tenantId)), eq(inventoryTransactions.type, "ADJUSTMENT")))
         .orderBy(desc(inventoryTransactions.createdAt))
         .limit(15);
 
@@ -4007,7 +4043,7 @@ export class WarehouseService {
         .select({ skuCode: skus.skuCode, lotNumber: inventoryLots.lotNumber })
         .from(inventoryLots)
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
-        .where(and(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`, sql`${inventoryLots.status} != 'DEPLETED'`))
+        .where(and(eq(inventoryLots.tenantId, requireTenantId(tenantId)), sql`${inventoryLots.status} != 'DEPLETED'`))
         .limit(1);
 
       return {
@@ -4050,7 +4086,7 @@ export class WarehouseService {
       .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
       .where(
         and(
-          validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+          eq(inventoryLots.tenantId, requireTenantId(tenantId)),
           or(
             eq(inventoryLots.lotNumber, skuOrLot),
             eq(skus.skuCode, skuOrLot),
@@ -4143,7 +4179,7 @@ export class WarehouseService {
         })
         .from(batches)
         .leftJoin(skus, eq(batches.skuId, skus.id))
-        .where(validTenant ? eq(batches.tenantId, tenantId) : sql`1=1`)
+        .where(eq(batches.tenantId, requireTenantId(tenantId)))
         .orderBy(desc(batches.createdAt));
     } catch (err) {
       console.warn("Could not query batches table:", err);
@@ -4181,7 +4217,7 @@ export class WarehouseService {
           .from(inventoryLots)
           .where(
             and(
-              validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+              eq(inventoryLots.tenantId, requireTenantId(tenantId)),
               ilike(inventoryLots.lotNumber, `%${lotNumber?.trim()}%`)
             )
           )
@@ -4240,10 +4276,10 @@ export class WarehouseService {
     const bNum = selectedBatch.batchNumber;
     const [holds, ccps, genealogies, fgList, txConsumptions] = await Promise.all([
       db.select().from(qualityHolds).where(
-        and(validTenant ? eq(qualityHolds.tenantId, tenantId) : sql`1=1`, or(eq(qualityHolds.batch, bNum), eq(qualityHolds.lotNumber, bNum), eq(qualityHolds.batchId, selectedBatch.id)))
+        and(eq(qualityHolds.tenantId, requireTenantId(tenantId)), or(eq(qualityHolds.batch, bNum), eq(qualityHolds.lotNumber, bNum), eq(qualityHolds.batchId, selectedBatch.id)))
       ).catch(() => []),
       db.select().from(ccpChecks).where(
-        and(validTenant ? eq(ccpChecks.tenantId, tenantId) : sql`1=1`, or(eq(ccpChecks.batchNumber, bNum), eq(ccpChecks.batchId, selectedBatch.id)))
+        and(eq(ccpChecks.tenantId, requireTenantId(tenantId)), or(eq(ccpChecks.batchNumber, bNum), eq(ccpChecks.batchId, selectedBatch.id)))
       ).catch(() => []),
       db.select({
         lotNumber: inventoryLots.lotNumber,
@@ -4259,7 +4295,7 @@ export class WarehouseService {
       .where(eq(lotGenealogies.batchId, selectedBatch.id))
       .catch(() => []),
       db.select().from(finishedGoods).where(
-        and(validTenant ? eq(finishedGoods.tenantId, tenantId) : sql`1=1`, eq(finishedGoods.batchNumber, bNum))
+        and(eq(finishedGoods.tenantId, requireTenantId(tenantId)), eq(finishedGoods.batchNumber, bNum))
       ).catch(() => []),
       db.select({
         lotNumber: inventoryLots.lotNumber,
@@ -4276,7 +4312,7 @@ export class WarehouseService {
       .leftJoin(locationBins, eq(inventoryLots.locationBinId, locationBins.id))
       .where(
         and(
-          validTenant ? eq(inventoryTransactions.tenantId, tenantId) : sql`1=1`,
+          eq(inventoryTransactions.tenantId, requireTenantId(tenantId)),
           or(
             eq(inventoryTransactions.referenceId, bNum),
             selectedBatch.productionOrderId ? eq(inventoryTransactions.processingOrderId, selectedBatch.productionOrderId) : sql`1=0`
@@ -4289,7 +4325,7 @@ export class WarehouseService {
     const allTraceLotKeys = Array.from(new Set([bNum, ...fgLots, ...(searchedLotRecord ? [searchedLotRecord.lotNumber] : [])].filter(Boolean)));
     const shipments = await db.select().from(shipmentOrders).where(
       and(
-        validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
+        eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
         or(
           eq(shipmentOrders.batchLot, bNum),
           fgLots.length > 0 ? inArray(shipmentOrders.batchLot, fgLots) : sql`1=0`,
@@ -4397,8 +4433,8 @@ export class WarehouseService {
       }
     };
 
-    const allFgCount = await db.select({ count: sql<number>`count(*)` }).from(finishedGoods).where(validTenant ? eq(finishedGoods.tenantId, tenantId) : sql`1=1`).catch(() => [{ count: 0 }]);
-    const allShipCount = await db.select({ count: sql<number>`count(*)` }).from(shipmentOrders).where(validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`).catch(() => [{ count: 0 }]);
+    const allFgCount = await db.select({ count: sql<number>`count(*)` }).from(finishedGoods).where(eq(finishedGoods.tenantId, requireTenantId(tenantId))).catch(() => [{ count: 0 }]);
+    const allShipCount = await db.select({ count: sql<number>`count(*)` }).from(shipmentOrders).where(eq(shipmentOrders.tenantId, requireTenantId(tenantId))).catch(() => [{ count: 0 }]);
 
     return {
       batches: dbBatches,
@@ -4413,76 +4449,114 @@ export class WarehouseService {
   }
 
   async createTraceabilityBatch(tenantId: string, input: any) {
-    let resolvedTenantId = isValidUuid(tenantId) ? tenantId : null;
-    let resolvedPlantId = input.plantId;
-    let resolvedOrderId = input.productionOrderId;
-    let resolvedSkuId = input.skuId;
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required to register a batch.");
+    const orderRef = String(input.productionOrderId || input.orderNumber || "").trim();
+    if (!orderRef) throw new ValidationError("A production order is required to register a traceability batch.");
+    const [order] = await db
+      .select()
+      .from(productionOrders)
+      .where(and(eq(productionOrders.tenantId, tenantId), or(sql`${productionOrders.id}::text = ${orderRef}`, eq(productionOrders.orderNumber, orderRef))))
+      .limit(1);
+    if (!order) throw new NotFoundError("Production Order", `Order "${orderRef}" was not found for this company.`);
+    if (input.skuId && input.skuId !== order.skuId) throw new ValidationError("Batch SKU must match the production order SKU.");
 
-    if (!resolvedTenantId || !resolvedPlantId || !resolvedOrderId || !resolvedSkuId) {
-      const firstPo = (await db.select().from(productionOrders).limit(1))[0];
-      if (firstPo) {
-        if (!resolvedTenantId) resolvedTenantId = firstPo.tenantId;
-        if (!resolvedPlantId) resolvedPlantId = firstPo.plantId;
-        if (!resolvedOrderId) resolvedOrderId = firstPo.id;
-      }
-      if (!resolvedSkuId) {
-        const firstSku = (await db.select().from(skus).limit(1))[0];
-        if (firstSku) resolvedSkuId = firstSku.id;
-      }
-    }
+    const target = Number(input.targetVolume ?? input.quantity ?? order.targetQuantity);
+    if (!Number.isFinite(target) || target <= 0) throw new ValidationError("Batch target quantity must be greater than 0.");
+    const newBatchNumber = String(input.batchNumber || `BAT-${order.orderNumber}-${randomUUID().slice(0, 6).toUpperCase()}`).trim();
+    const [dup] = await db.select({ id: batches.id }).from(batches)
+      .where(and(eq(batches.tenantId, tenantId), eq(batches.batchNumber, newBatchNumber))).limit(1);
+    if (dup) throw new ConflictError(`Batch number ${newBatchNumber} already exists.`);
 
-    const newBatchNumber = input.batchNumber?.trim() || `BAT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    // A newly registered batch starts PLANNED; QA release only happens through the Quality workflow.
     const [created] = await db.insert(batches).values({
-      tenantId: resolvedTenantId || "aa3183d2-709b-42a8-add1-b2e4b2d873b0",
-      plantId: resolvedPlantId || "bead41e2-b735-41b8-bd00-bdba1682fb6a",
-      productionOrderId: resolvedOrderId || null,
-      skuId: resolvedSkuId || "aa3183d2-709b-42a8-add1-b2e4b2d873b1",
+      tenantId,
+      plantId: order.plantId,
+      productionOrderId: order.id,
+      skuId: order.skuId,
       batchNumber: newBatchNumber,
-      targetVolume: String(input.targetVolume || input.quantity || 10000),
-      actualVolume: String(input.actualVolume || 0),
-      uom: input.uom || "Liters",
-      tankNumber: input.tankNumber || "T-01 (Blender)",
-      recipeVersion: input.recipeVersion || "v1.0",
-      status: input.status || "Released",
+      targetVolume: String(target),
+      actualVolume: "0",
+      uom: input.uom || order.uom || "KG",
+      tankNumber: input.tankNumber || null,
+      recipeVersion: input.recipeVersion || null,
+      status: "PLANNED",
       currentStep: 1,
-      progressPercent: 100
-    }).returning();
+      progressPercent: 0,
+    } as any).returning();
 
     return created;
   }
 
+  private async findTenantBatch(tenantId: string, idOrBatch: string) {
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required.");
+    const [batch] = await db.select().from(batches)
+      .where(and(eq(batches.tenantId, tenantId), or(sql`${batches.id}::text = ${idOrBatch}`, eq(batches.batchNumber, idOrBatch))))
+      .limit(1);
+    if (!batch) throw new NotFoundError("Batch", `Batch "${idOrBatch}" was not found for this company.`);
+    return batch;
+  }
+
   async updateTraceabilityBatch(tenantId: string, idOrBatch: string, input: any) {
+    const batch = await this.findTenantBatch(tenantId, idOrBatch);
     const updateData: any = { updatedAt: new Date() };
-    if (input.batchNumber) updateData.batchNumber = input.batchNumber;
-    if (input.targetVolume) updateData.targetVolume = String(input.targetVolume);
-    if (input.actualVolume) updateData.actualVolume = String(input.actualVolume);
+    if (input.targetVolume !== undefined) updateData.targetVolume = String(input.targetVolume);
+    if (input.actualVolume !== undefined) updateData.actualVolume = String(input.actualVolume);
     if (input.uom) updateData.uom = input.uom;
     if (input.tankNumber) updateData.tankNumber = input.tankNumber;
     if (input.recipeVersion) updateData.recipeVersion = input.recipeVersion;
-    if (input.status) updateData.status = input.status;
     if (input.notes !== undefined) updateData.notes = input.notes;
-
-    const res = await db.update(batches).set(updateData).where(or(sql`id::text = ${idOrBatch}`, eq(batches.batchNumber, idOrBatch))).returning();
+    if (input.status) {
+      // QA dispositions cannot be set from the warehouse traceability register.
+      const next = String(input.status).toUpperCase().replace(/\s+/g, "_");
+      if (["RELEASED", "QA_RELEASED", "APPROVED", "REJECTED", "QUARANTINED", "ON_HOLD"].includes(next)) {
+        throw new ForbiddenError("Batch QA status can only be changed through the Quality release / hold workflow.");
+      }
+      updateData.status = input.status;
+    }
+    const res = await db.update(batches).set(updateData)
+      .where(and(eq(batches.tenantId, tenantId), eq(batches.id, batch.id))).returning();
     return res[0];
   }
 
   async deleteTraceabilityBatch(tenantId: string, idOrBatch: string) {
-    await db.delete(batchSteps).where(sql`batch_id IN (SELECT id FROM batches WHERE id::text = ${idOrBatch} OR batch_number = ${idOrBatch})`).catch(() => null);
-    await db.delete(ccpChecks).where(sql`batch_id IN (SELECT id FROM batches WHERE id::text = ${idOrBatch} OR batch_number = ${idOrBatch})`).catch(() => null);
-    await db.delete(qaReleases).where(sql`batch_id IN (SELECT id FROM batches WHERE id::text = ${idOrBatch} OR batch_number = ${idOrBatch})`).catch(() => null);
-    await db.delete(qualityHolds).where(sql`batch_id IN (SELECT id FROM batches WHERE id::text = ${idOrBatch} OR batch_number = ${idOrBatch})`).catch(() => null);
-
-    const res = await db.delete(batches).where(or(sql`id::text = ${idOrBatch}`, eq(batches.batchNumber, idOrBatch))).returning();
+    const batch = await this.findTenantBatch(tenantId, idOrBatch);
+    // Food-safety records (CCP checks, QA releases, holds) must be retained: a batch that has any cannot be deleted.
+    const evidence = await pool.query(
+      `SELECT (SELECT count(*) FROM public.ccp_checks WHERE batch_id = $1)
+            + (SELECT count(*) FROM public.qa_releases WHERE batch_id = $1)
+            + (SELECT count(*) FROM public.quality_holds WHERE batch_id = $1) AS n`,
+      [batch.id]
+    );
+    if (Number(evidence.rows[0]?.n || 0) > 0) {
+      throw new BusinessRuleError(`Batch ${batch.batchNumber} has CCP / QA records and cannot be deleted.`);
+    }
+    await db.delete(batchSteps).where(eq(batchSteps.batchId, batch.id));
+    const res = await db.delete(batches).where(and(eq(batches.tenantId, tenantId), eq(batches.id, batch.id))).returning();
     return { success: true, deleted: res };
   }
 
-  async simulateRecall(tenantId: string, input: any, userId?: string) {
-    const validTenant = isValidUuid(tenantId) ? tenantId : (await db.select().from(plants).limit(1))[0]?.tenantId;
+  async simulateRecall(tenantId: string, input: any, userId?: string, role?: string) {
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required for recall / quarantine action.");
+    const validTenant = tenantId;
     const lotNumber = String(input.lotNumber || "").trim();
     if (!lotNumber) {
       throw new BusinessRuleError("Lot or batch number is required for recall / quarantine action.");
     }
     const action = (input.action || "HOLD").toUpperCase();
+    if (action === "RELEASE") {
+      // Anyone may raise a recall hold; lifting it is a Quality decision.
+      const qaRoles = ["quality", "admin", "company_admin", "system_admin", "super_admin", "master_admin"];
+      if (!qaRoles.includes(String(role || "").toLowerCase())) {
+        throw new ForbiddenError("Only Quality may lift a recall / quarantine hold.");
+      }
+    }
+    const lotCheck = await pool.query(
+      `SELECT 1 FROM public.inventory_lots WHERE tenant_id = $1 AND (lot_number = $2 OR supplier_lot_number = $2)
+       UNION ALL SELECT 1 FROM public.batches WHERE tenant_id = $1 AND batch_number = $2
+       UNION ALL SELECT 1 FROM public.finished_goods WHERE tenant_id = $1 AND (batch_number = $2 OR finished_lot = $2) LIMIT 1`,
+      [validTenant, lotNumber]
+    );
+    if (!lotCheck.rows.length) throw new NotFoundError("Lot / Batch", `"${lotNumber}" was not found for this company.`);
     const reason = input.reason || "Digital QA Recall / Quarantine Lock";
     const recallCode = "REC-2026-" + Math.floor(100 + Math.random() * 900);
 
@@ -4551,7 +4625,8 @@ export class WarehouseService {
         });
       }
     } catch (e: any) {
-      console.warn("simulateRecall DB warn:", e.message);
+      console.error("simulateRecall failed:", e.message);
+      throw e;
     }
 
     return {
@@ -4959,7 +5034,9 @@ export class WarehouseService {
     if (input.storageLocation || input.location) updateData.storageLocation = (input.storageLocation || input.location).trim();
     if (input.productionDate) updateData.productionDate = input.productionDate;
     if (input.expiryDate) updateData.expiryDate = input.expiryDate;
-    if (input.qaStatus || input.status) updateData.qaStatus = input.qaStatus || input.status;
+    if (input.qaStatus || input.status) {
+      throw new BusinessRuleError("QA status of finished goods is set only by the QA release workflow");
+    }
     if (input.palletSerial || input.pallet) updateData.palletSerial = (input.palletSerial || input.pallet).trim();
     if (input.shipmentStatus) updateData.shipmentStatus = input.shipmentStatus;
     if (input.destination) updateData.destination = input.destination.trim();
@@ -4969,7 +5046,7 @@ export class WarehouseService {
     const [updated] = await db
       .update(finishedGoods)
       .set(updateData)
-      .where(sql`id::text = ${id}`)
+      .where(and(sql`id::text = ${id}`, eq(finishedGoods.tenantId, requireTenantId(tenantId))))
       .returning();
 
     return updated;
@@ -4978,7 +5055,7 @@ export class WarehouseService {
   async deleteFinishedGood(tenantId: string, id: string) {
     const [deleted] = await db
       .delete(finishedGoods)
-      .where(sql`id::text = ${id}`)
+      .where(and(sql`id::text = ${id}`, eq(finishedGoods.tenantId, requireTenantId(tenantId))))
       .returning();
 
     return deleted;
@@ -5403,7 +5480,7 @@ export class WarehouseService {
         .where(
           and(
             eq(shipmentOrders.tenantId, tenantId),
-            sql`id::text = ${shipmentId} OR shipment_number = ${shipmentId}`
+            sql`(id::text = ${shipmentId} OR shipment_number = ${shipmentId})`
           )
         )
         .for("update")
@@ -5538,7 +5615,7 @@ export class WarehouseService {
       .where(
         and(
           eq(shipmentOrders.tenantId, tenantId),
-          sql`id::text = ${id} OR shipment_number = ${id}`
+          sql`(id::text = ${id} OR shipment_number = ${id})`
         )
       )
       .limit(1);
@@ -5580,7 +5657,9 @@ export class WarehouseService {
     // 3. Fetch linked FG allocations / lots
     const refConditions: any[] = [];
     if (shipment.shipmentNumber) refConditions.push(eq(inventoryTransactions.referenceId, shipment.shipmentNumber));
+    if (shipment.shipmentNumber) refConditions.push(like(inventoryTransactions.referenceId, `${shipment.shipmentNumber}#%`));
     if (shipment.orderNumber) refConditions.push(eq(inventoryTransactions.referenceId, shipment.orderNumber));
+    if (shipment.orderNumber) refConditions.push(like(inventoryTransactions.referenceId, `${shipment.orderNumber}#%`));
     if (shipment.id) refConditions.push(eq(inventoryTransactions.referenceId, shipment.id));
 
     let allocationRows: any[] = [];
@@ -5690,21 +5769,16 @@ export class WarehouseService {
         .from(shipmentOrders)
         .where(
           and(
-            validTenant ? or(eq(shipmentOrders.tenantId, tenantId), isNull(shipmentOrders.tenantId)) : sql`1=1`,
-            sql`id::text = ${id} OR shipment_number = ${id}`
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
+            sql`(id::text = ${id} OR shipment_number = ${id})`
           )
         )
         .for("update")
         .limit(1);
 
       if (!currentShipment) {
-        const [fallback] = await tx
-          .select()
-          .from(shipmentOrders)
-          .where(sql`id::text = ${id} OR shipment_number = ${id}`)
-          .for("update")
-          .limit(1);
-        currentShipment = fallback;
+        // No cross-tenant fallback: shipment must belong to the authenticated tenant
+        void 0;
       }
 
       if (!currentShipment) {
@@ -5822,7 +5896,7 @@ export class WarehouseService {
       .where(
         and(
           eq(shipmentOrders.tenantId, tenantId),
-          sql`id::text = ${id} OR shipment_number = ${id}`
+          sql`(id::text = ${id} OR shipment_number = ${id})`
         )
       )
       .returning();
@@ -5844,37 +5918,31 @@ export class WarehouseService {
       .from(shipmentOrders)
       .where(
         and(
-          isValidUuid(tenantId) ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
-          sql`id::text = ${id} OR shipment_number = ${id} OR order_number = ${id}`
+          eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
+          sql`(id::text = ${id} OR shipment_number = ${id} OR order_number = ${id})`
         )
       )
       .limit(1);
 
-    if (!shipment) {
-      const [fallback] = await db
-        .select()
-        .from(shipmentOrders)
-        .where(sql`id::text = ${id} OR shipment_number = ${id} OR order_number = ${id}`)
-        .limit(1);
-      shipment = fallback;
-    }
 
     if (!shipment) {
       throw new NotFoundError(`Shipment order '${id}' not found`);
     }
 
-    const effectiveTenantId = shipment.tenantId || (isValidUuid(tenantId) ? tenantId : "00000000-0000-0000-0000-000000000001");
+    const effectiveTenantId = requireTenantId(tenantId);
 
     // 1. Fetch allocated lots for this shipment
     // Look up reservations referencing shipmentNumber, orderNumber, or lot matching shipment.batchLot
     const reservationConditions: any[] = [
       eq(inventoryTransactions.type, "RESERVATION"),
-      isValidUuid(effectiveTenantId) ? eq(inventoryTransactions.tenantId, effectiveTenantId) : sql`1=1`,
+      eq(inventoryTransactions.tenantId, requireTenantId(effectiveTenantId)),
     ];
 
     const refConditions: any[] = [];
     if (shipment.shipmentNumber) refConditions.push(eq(inventoryTransactions.referenceId, shipment.shipmentNumber));
+    if (shipment.shipmentNumber) refConditions.push(like(inventoryTransactions.referenceId, `${shipment.shipmentNumber}#%`));
     if (shipment.orderNumber) refConditions.push(eq(inventoryTransactions.referenceId, shipment.orderNumber));
+    if (shipment.orderNumber) refConditions.push(like(inventoryTransactions.referenceId, `${shipment.orderNumber}#%`));
     if (shipment.id) refConditions.push(eq(inventoryTransactions.referenceId, shipment.id));
 
     let allocationRows: any[] = [];
@@ -6077,20 +6145,12 @@ export class WarehouseService {
         .from(shipmentOrders)
         .where(
           and(
-            isValidUuid(tenantId) ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
-            sql`id::text = ${input.shipmentId} OR shipment_number = ${input.shipmentId} OR order_number = ${input.shipmentId}`
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
+            sql`(id::text = ${input.shipmentId} OR shipment_number = ${input.shipmentId} OR order_number = ${input.shipmentId})`
           )
         )
         .for("update");
 
-      if (!shipment) {
-        const [fallback] = await tx
-          .select()
-          .from(shipmentOrders)
-          .where(sql`id::text = ${input.shipmentId} OR shipment_number = ${input.shipmentId} OR order_number = ${input.shipmentId}`)
-          .for("update");
-        shipment = fallback;
-      }
 
       if (!shipment) {
         throw new NotFoundError(`Shipment order '${input.shipmentId}' not found`);
@@ -6100,12 +6160,14 @@ export class WarehouseService {
         throw new BusinessRuleError(`Cannot pick shipment '${shipment.shipmentNumber}' because it is already ${shipment.status}`);
       }
 
-      const effectiveTenantId = shipment.tenantId || (isValidUuid(tenantId) ? tenantId : "00000000-0000-0000-0000-000000000001");
+      const effectiveTenantId = requireTenantId(tenantId);
 
       // 2. Fetch all valid lot reservations for this shipment
       const refConditions: any[] = [];
       if (shipment.shipmentNumber) refConditions.push(eq(inventoryTransactions.referenceId, shipment.shipmentNumber));
+      if (shipment.shipmentNumber) refConditions.push(like(inventoryTransactions.referenceId, `${shipment.shipmentNumber}#%`));
       if (shipment.orderNumber) refConditions.push(eq(inventoryTransactions.referenceId, shipment.orderNumber));
+      if (shipment.orderNumber) refConditions.push(like(inventoryTransactions.referenceId, `${shipment.orderNumber}#%`));
       if (shipment.id) refConditions.push(eq(inventoryTransactions.referenceId, shipment.id));
 
       let validAllocations: any[] = [];
@@ -6116,7 +6178,7 @@ export class WarehouseService {
           .where(
             and(
               eq(inventoryTransactions.type, "RESERVATION"),
-              isValidUuid(effectiveTenantId) ? eq(inventoryTransactions.tenantId, effectiveTenantId) : sql`1=1`,
+              eq(inventoryTransactions.tenantId, requireTenantId(effectiveTenantId)),
               or(...refConditions)
             )
           );
@@ -6139,19 +6201,10 @@ export class WarehouseService {
           .where(
             and(
               eq(inventoryLots.id, item.lotId),
-              isValidUuid(effectiveTenantId) ? eq(inventoryLots.tenantId, effectiveTenantId) : sql`1=1`
+              eq(inventoryLots.tenantId, requireTenantId(effectiveTenantId))
             )
           )
           .for("update");
-
-        if (!lot) {
-          const [fallbackLot] = await tx
-            .select()
-            .from(inventoryLots)
-            .where(eq(inventoryLots.id, item.lotId))
-            .for("update");
-          lot = fallbackLot;
-        }
 
         if (!lot) {
           throw new NotFoundError(`Lot '${item.lotId}' not found`);
@@ -6162,6 +6215,10 @@ export class WarehouseService {
           throw new BusinessRuleError(`Lot '${lot.lotNumber}' cannot be picked because its status is '${lot.status}' (Must be RELEASED)`);
         }
 
+        if (lot.expiryDate && new Date(lot.expiryDate).getTime() < new Date(new Date().toISOString().substring(0, 10)).getTime()) {
+          throw new BusinessRuleError(`Lot '${lot.lotNumber}' is expired (${new Date(lot.expiryDate).toISOString().substring(0, 10)}) and cannot be picked`);
+        }
+
         const currentLotQty = Number(lot.currentQuantity) || 0;
         if (currentLotQty <= 0) {
           throw new BusinessRuleError(`Lot '${lot.lotNumber}' cannot be picked because it is DEPLETED / has 0 physical stock`);
@@ -6169,13 +6226,9 @@ export class WarehouseService {
 
         // 5. Validate allocation existence & quantity
         let lotAllocatedQty = 0;
-        const matchingReservation = validAllocations.find(a => a.lotId === lot.id);
-        if (matchingReservation) {
-          lotAllocatedQty = parseFloat(matchingReservation.quantity) || 0;
-        } else if (shipment.batchLot && (shipment.batchLot.trim() === lot.lotNumber.trim() || shipment.batchLot.trim() === lot.id)) {
-          const qtyMatch = String(shipment.quantity || "0").match(/(\d+(\.\d+)?)/);
-          lotAllocatedQty = qtyMatch ? parseFloat(qtyMatch[1]) : currentLotQty;
-        } else {
+        const lotReservations = validAllocations.filter(a => a.lotId === lot.id);
+        lotAllocatedQty = lotReservations.reduce((sum, a) => sum + (parseFloat(a.quantity) || 0), 0);
+        if (lotAllocatedQty <= 0) {
           throw new BusinessRuleError(`Lot '${lot.lotNumber}' is not part of the active allocation for shipment '${shipment.shipmentNumber}'`);
         }
 
@@ -6200,7 +6253,7 @@ export class WarehouseService {
           uom: lot.uom || "Cases",
           fromBinId: lot.locationBinId,
           referenceType: "SHIPMENT_PICK",
-          referenceId: shipment.shipmentNumber || shipment.orderNumber || shipment.id,
+          referenceId: `${shipment.shipmentNumber || shipment.orderNumber || shipment.id}#${lot.lotNumber}#${randomUUID().slice(0, 8)}`,
           notes: `Material picked for outbound shipment ${shipment.shipmentNumber}`,
           performedBy: isValidUuid(userId) ? userId : null,
         });
@@ -6211,7 +6264,7 @@ export class WarehouseService {
           pickedQuantity: pickQty,
           uom: lot.uom,
           pickedAt: new Date().toISOString(),
-          pickedBy: userId || "Warehouse Operator",
+          pickedBy: isValidUuid(userId) ? userId : null,
           binLocationId: lot.locationBinId,
         });
       }
@@ -6282,19 +6335,15 @@ export class WarehouseService {
         .from(shipmentOrders)
         .where(
           and(
-            isValidUuid(tenantId) ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
-            sql`id::text = ${input.shipmentId} OR shipment_number = ${input.shipmentId} OR order_number = ${input.shipmentId}`
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
+            sql`(id::text = ${input.shipmentId} OR shipment_number = ${input.shipmentId} OR order_number = ${input.shipmentId})`
           )
         )
         .for("update");
 
       if (!shipment) {
-        const [fallback] = await tx
-          .select()
-          .from(shipmentOrders)
-          .where(sql`id::text = ${input.shipmentId} OR shipment_number = ${input.shipmentId} OR order_number = ${input.shipmentId}`)
-          .for("update");
-        shipment = fallback;
+        // No cross-tenant fallback: shipment must belong to the authenticated tenant
+        void 0;
       }
 
       if (!shipment) {
@@ -6407,19 +6456,15 @@ export class WarehouseService {
         .from(shipmentOrders)
         .where(
           and(
-            isValidUuid(tenantId) ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
-            sql`id::text = ${shipmentId} OR shipment_number = ${shipmentId} OR order_number = ${shipmentId}`
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
+            sql`(id::text = ${shipmentId} OR shipment_number = ${shipmentId} OR order_number = ${shipmentId})`
           )
         )
         .for("update");
 
       if (!shipment) {
-        const [fallback] = await tx
-          .select()
-          .from(shipmentOrders)
-          .where(sql`id::text = ${shipmentId} OR shipment_number = ${shipmentId} OR order_number = ${shipmentId}`)
-          .for("update");
-        shipment = fallback;
+        // No cross-tenant fallback: shipment must belong to the authenticated tenant
+        void 0;
       }
 
       if (!shipment) {
@@ -6472,7 +6517,8 @@ export class WarehouseService {
       throw new BusinessRuleError("Shipment ID or Number is required for dispatch");
     }
 
-    const validTenant = isValidUuid(tenantId);
+    requireTenantId(tenantId);
+    const validTenant = true;
 
     return await db.transaction(async (tx) => {
       // 1. Fetch shipment order with row-level lock
@@ -6481,20 +6527,15 @@ export class WarehouseService {
         .from(shipmentOrders)
         .where(
           and(
-            validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
-            sql`id::text = ${id} OR shipment_number = ${id} OR order_number = ${id}`
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
+            sql`(id::text = ${id} OR shipment_number = ${id} OR order_number = ${id})`
           )
         )
         .for("update");
 
       if (!shipment) {
-        // Fallback without tenant constraint if not found yet
-        const [fallback] = await tx
-          .select()
-          .from(shipmentOrders)
-          .where(sql`id::text = ${id} OR shipment_number = ${id} OR order_number = ${id}`)
-          .for("update");
-        shipment = fallback;
+        // No cross-tenant fallback: shipment must belong to the authenticated tenant
+        void 0;
       }
 
       if (!shipment) {
@@ -6518,7 +6559,6 @@ export class WarehouseService {
       const shippedLots: any[] = Array.isArray(shipment.shippedLots) ? shipment.shippedLots : [];
       const packedItems = shippedLots.filter((item: any) => item.packedQuantity && Number(item.packedQuantity) > 0);
       const pickedItems = shippedLots.filter((item: any) => item.pickedQuantity && Number(item.pickedQuantity) > 0);
-      const allocatedItems = shippedLots.filter((item: any) => item.allocatedQuantity && Number(item.allocatedQuantity) > 0);
 
       if (packedItems.length > 0) {
         // Group by lotId or lotNumber
@@ -6546,27 +6586,18 @@ export class WarehouseService {
           }
         }
         lotsToDeduct.push(...Array.from(map.values()));
-      } else if (allocatedItems.length > 0) {
-        const map = new Map<string, { lotId?: string; lotNumber?: string; quantity: number }>();
-        for (const a of allocatedItems) {
-          const key = a.lotId || a.lotNumber;
-          const qty = Number(a.allocatedQuantity) || 0;
-          if (map.has(key)) {
-            map.get(key)!.quantity += qty;
-          } else {
-            map.set(key, { lotId: a.lotId, lotNumber: a.lotNumber, quantity: qty });
-          }
-        }
-        lotsToDeduct.push(...Array.from(map.values()));
-      } else if (shipment.batchLot && shipment.batchLot.trim() !== "" && shipment.batchLot !== "N/A") {
-        const qtyMatch = String(shipment.quantity || "1").match(/(\d+(\.\d+)?)/);
-        const shipQty = qtyMatch ? parseFloat(qtyMatch[1]) : 1;
-        lotsToDeduct.push({ lotNumber: shipment.batchLot.trim(), quantity: shipQty });
       } else {
-        // Look for any finished good lot allocated in tenant/plant
-        const qtyMatch = String(shipment.quantity || "1").match(/(\d+(\.\d+)?)/);
-        const shipQty = qtyMatch ? parseFloat(qtyMatch[1]) : 1;
-        lotsToDeduct.push({ quantity: shipQty });
+        throw new BusinessRuleError(`Shipment '${shipment.shipmentNumber}' has no picked or packed stock. Allocate and pick released lots before dispatch.`);
+      }
+
+      // Dispatched quantity must equal the shipment quantity: a short pick must not close the order as fulfilled.
+      const orderedShipQtyMatch = String(shipment.quantity || "").match(/(\d+(\.\d+)?)/);
+      const orderedShipQty = orderedShipQtyMatch ? parseFloat(orderedShipQtyMatch[1]) : 0;
+      const totalToDispatch = lotsToDeduct.reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+      if (orderedShipQty > 0 && Math.abs(totalToDispatch - orderedShipQty) > 1e-6) {
+        throw new BusinessRuleError(
+          `Picked/packed quantity ${totalToDispatch} does not match shipment quantity ${orderedShipQty} for '${shipment.shipmentNumber}'. Complete the pick or amend the shipment quantity before dispatch.`
+        );
       }
 
       // 4. Validate and execute inventory deductions transactionally
@@ -6583,7 +6614,7 @@ export class WarehouseService {
           const [l] = await tx
             .select()
             .from(inventoryLots)
-            .where(eq(inventoryLots.id, item.lotId))
+            .where(and(eq(inventoryLots.id, item.lotId), eq(inventoryLots.tenantId, tenantId)))
             .for("update");
           targetLot = l;
         }
@@ -6596,39 +6627,11 @@ export class WarehouseService {
             .where(
               and(
                 eq(inventoryLots.lotNumber, item.lotNumber.trim()),
-                shipment.tenantId ? eq(inventoryLots.tenantId, shipment.tenantId) : sql`1=1`
+                eq(inventoryLots.tenantId, tenantId)
               )
             )
             .for("update");
           targetLot = l;
-
-          if (!targetLot) {
-            const [lFallback] = await tx
-              .select()
-              .from(inventoryLots)
-              .where(eq(inventoryLots.lotNumber, item.lotNumber.trim()))
-              .for("update");
-            targetLot = lFallback;
-          }
-        }
-
-        // Fallback to active FG lot with stock only when no specific lot was requested
-        if (!targetLot && !item.lotId && !item.lotNumber) {
-          const fgLots = await tx
-            .select()
-            .from(inventoryLots)
-            .where(
-              and(
-                shipment.tenantId ? eq(inventoryLots.tenantId, shipment.tenantId) : sql`1=1`,
-                eq(inventoryLots.lotType, "FINISHED_GOOD"),
-                sql`CAST(current_quantity AS numeric) > 0`
-              )
-            )
-            .orderBy(inventoryLots.expiryDate)
-            .for("update");
-          if (fgLots.length > 0) {
-            targetLot = fgLots[0];
-          }
         }
 
         if (!targetLot) {
@@ -6640,8 +6643,11 @@ export class WarehouseService {
         if (statusUpper === "DEPLETED") {
           throw new BusinessRuleError(`Cannot dispatch lot ${targetLot.lotNumber}: Lot is already DEPLETED`);
         }
-        if (statusUpper === "HOLD" || statusUpper === "QUARANTINED" || statusUpper === "QA_PENDING_RELEASE" || statusUpper === "QA_PENDING") {
-          throw new BusinessRuleError(`Cannot dispatch lot ${targetLot.lotNumber}: QA status is ${targetLot.status} (Hold/Pending QA Release)`);
+        if (statusUpper !== "RELEASED") {
+          throw new BusinessRuleError(`Cannot dispatch lot ${targetLot.lotNumber}: status is ${targetLot.status}; only QA RELEASED stock can be dispatched`);
+        }
+        if (targetLot.expiryDate && new Date(targetLot.expiryDate).getTime() < new Date(new Date().toISOString().substring(0, 10)).getTime()) {
+          throw new BusinessRuleError(`Cannot dispatch lot ${targetLot.lotNumber}: lot expired on ${new Date(targetLot.expiryDate).toISOString().substring(0, 10)}`);
         }
 
         // Validate Available Stock Quantity
@@ -6679,34 +6685,34 @@ export class WarehouseService {
           uom: targetLot.uom || "Cases",
           fromBinId: targetLot.locationBinId || null,
           referenceType: "DISPATCH",
-          referenceId: shipment.shipmentNumber || String(shipment.id),
+          referenceId: `${shipment.shipmentNumber || String(shipment.id)}#${targetLot.lotNumber}`,
           notes: `Dispatched ${shipQty} ${targetLot.uom || 'Cases'} from lot ${targetLot.lotNumber} for outbound shipment ${shipment.shipmentNumber || shipment.id} to ${shipment.customerName || 'Customer'}`,
         });
 
-        // Sync finished_goods table if lot matches
-        try {
-          await tx
-            .update(finishedGoods)
-            .set({
-              shipmentStatus: "Dispatched",
-              updatedAt: new Date(),
-            })
-            .where(
+        // Sync finished_goods table if lot matches (tenant-scoped)
+      await tx
+        .update(finishedGoods)
+        .set({
+          shipmentStatus: "Dispatched",
+          updatedAt: new Date(),
+        })
+        .where(
+            and(
+              eq(finishedGoods.tenantId, tenantId),
               or(
                 eq(finishedGoods.finishedLot, targetLot.lotNumber),
                 eq(finishedGoods.batchNumber, targetLot.lotNumber)
               )
-            );
-        } catch (fgErr) {
-          console.warn("Could not sync finished_goods row:", fgErr);
-        }
+            )
+          );
       }
 
       // 5. Update shipment_orders tracking & status
+      const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const defaultMilestones = [
-        { step: "Order Allocated", time: "08:00 AM", done: true },
-        { step: "Staging Bay Loaded", time: "10:30 AM", done: true },
-        { step: "Trailer Sealed & Inspected", time: "11:45 AM", done: true },
+        { step: "Order Allocated", time: nowLabel, done: true },
+        { step: "Staging Bay Loaded", time: nowLabel, done: true },
+        { step: "Trailer Sealed & Inspected", time: nowLabel, done: true },
         { step: "En Route to Hub", time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), done: true },
         { step: "Customer Dock Delivery", time: "Pending", done: false }
       ];
@@ -6759,7 +6765,7 @@ export class WarehouseService {
         const hasValidShipmentTenant = shipment.tenantId ? isValidUuid(shipment.tenantId) : false;
         const customerOrderCondition = and(
           eq(customerOrders.orderNumber, orderNum),
-          hasValidShipmentTenant ? eq(customerOrders.tenantId, shipment.tenantId!) : sql`1=1`
+          eq(customerOrders.tenantId, tenantId)
         );
 
         const linkedOrders = await tx
@@ -6792,7 +6798,7 @@ export class WarehouseService {
                 and(
                   eq(shipmentOrders.orderNumber, orderNum),
                   eq(shipmentOrders.status, "Dispatched"),
-                  hasValidShipmentTenant ? eq(shipmentOrders.tenantId, shipment.tenantId!) : sql`1=1`
+                  eq(shipmentOrders.tenantId, tenantId)
                 )
               );
 
@@ -6856,7 +6862,7 @@ export class WarehouseService {
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
         .leftJoin(locationBins, eq(inventoryLots.locationBinId, locationBins.id))
         .leftJoin(warehouses, eq(locationBins.warehouseId, warehouses.id))
-        .where(and(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`, eq(inventoryLots.lotType, "RAW_MATERIAL")))
+        .where(and(eq(inventoryLots.tenantId, requireTenantId(tenantId)), eq(inventoryLots.lotType, "RAW_MATERIAL")))
         .orderBy(desc(inventoryLots.createdAt));
 
       materials = dbLots.map((l) => {
@@ -6921,7 +6927,7 @@ export class WarehouseService {
         updatedAt: new Date()
       }).where(
         and(
-          validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+          eq(inventoryLots.tenantId, requireTenantId(tenantId)),
           or(isValidUuid(idOrLotNumber) ? eq(inventoryLots.id, idOrLotNumber) : sql`1=0`, eq(inventoryLots.lotNumber, idOrLotNumber))
         )
       );
@@ -6953,7 +6959,7 @@ export class WarehouseService {
         .from(inventoryLots)
         .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
         .leftJoin(locationBins, eq(inventoryLots.locationBinId, locationBins.id))
-        .where(and(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`, eq(inventoryLots.lotType, "PACKAGING")))
+        .where(and(eq(inventoryLots.tenantId, requireTenantId(tenantId)), eq(inventoryLots.lotType, "PACKAGING")))
         .orderBy(desc(inventoryLots.createdAt));
 
       packaging = dbLots.map((l) => {
@@ -6999,7 +7005,7 @@ export class WarehouseService {
       if (isValidUuid(idStr)) {
         const dbStatus = nextStatus === "Quarantined" ? "QUARANTINED" : "RELEASED";
         await db.update(inventoryLots).set({ status: dbStatus, updatedAt: new Date() })
-          .where(and(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`, eq(inventoryLots.id, idStr)));
+          .where(and(eq(inventoryLots.tenantId, requireTenantId(tenantId)), eq(inventoryLots.id, idStr)));
       }
     } catch (e) {}
 
@@ -7204,7 +7210,8 @@ export class WarehouseService {
     }
 
     const requestedQty = Number(params.requestedQuantity);
-    const validTenant = isValidUuid(tenantId);
+    requireTenantId(tenantId);
+    const validTenant = true;
     const outboundRef = (params.outboundReference || params.outboundRef) 
       ? String(params.outboundReference || params.outboundRef).trim() 
       : `ALLOC-${Date.now()}`;
@@ -7221,8 +7228,8 @@ export class WarehouseService {
         .from(skus)
         .where(
           validTenant
-            ? and(eq(skus.skuCode, params.skuCode), or(eq(skus.tenantId, tenantId), isNull(skus.tenantId)))
-            : eq(skus.skuCode, params.skuCode)
+            ? and(eq(skus.skuCode, params.skuCode), eq(skus.tenantId, tenantId))
+            : sql`1=0`
         )
         .limit(1);
 
@@ -7237,7 +7244,7 @@ export class WarehouseService {
       const skuRecord = await db
         .select()
         .from(skus)
-        .where(eq(skus.id, targetSkuId))
+        .where(and(eq(skus.id, targetSkuId), eq(skus.tenantId, tenantId)))
         .limit(1);
       if (skuRecord.length === 0) {
         throw new NotFoundError(`SKU with id ${targetSkuId} not found`);
@@ -7276,8 +7283,8 @@ export class WarehouseService {
           .where(
             and(
               eq(inventoryTransactions.type, "RESERVATION"),
-              eq(inventoryTransactions.referenceId, checkRef),
-              validTenant ? eq(inventoryTransactions.tenantId, tenantId) : sql`1=1`
+              or(eq(inventoryTransactions.referenceId, checkRef), like(inventoryTransactions.referenceId, `${checkRef}#%`)),
+              eq(inventoryTransactions.tenantId, requireTenantId(tenantId))
             )
           );
 
@@ -7439,7 +7446,7 @@ export class WarehouseService {
             uom: lot.uom || targetUom,
             fromBinId: lot.locationBinId,
             referenceType: "OUTBOUND_ALLOCATION",
-            referenceId: outboundRef,
+            referenceId: `${outboundRef}#${lot.lotNumber}`,
             notes: params.notes || `FEFO Lot Allocation for outbound order ${outboundRef}`,
             performedBy: isValidUuid(userId) ? userId : null,
           })
@@ -7483,7 +7490,6 @@ export class WarehouseService {
       // Link to shipment_orders if outboundRef or outboundReference matches
       const linkRef = params.outboundRef || params.outboundReference;
       if (linkRef) {
-        try {
           await tx
             .update(shipmentOrders)
             .set({
@@ -7499,12 +7505,9 @@ export class WarehouseService {
                   eq(shipmentOrders.orderNumber, linkRef),
                   isValidUuid(linkRef) ? eq(shipmentOrders.id, linkRef) : sql`1=0`
                 ),
-                validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`
+                eq(shipmentOrders.tenantId, requireTenantId(tenantId))
               )
             );
-        } catch (shipErr) {
-          console.warn("Could not update shipment_orders status for allocation:", shipErr);
-        }
       }
 
       return {
@@ -7559,7 +7562,7 @@ export class WarehouseService {
         .where(
           and(
             eq(inventoryTransactions.type, "RESERVATION"),
-            validTenant ? eq(inventoryTransactions.tenantId, tenantId) : sql`1=1`
+            eq(inventoryTransactions.tenantId, requireTenantId(tenantId))
           )
         )
         .orderBy(desc(inventoryTransactions.createdAt))
@@ -7568,7 +7571,7 @@ export class WarehouseService {
       return {
         allocations: txRows.map(r => ({
           transactionId: r.transactionId,
-          outboundRef: r.referenceId,
+          outboundRef: r.referenceId ? String(r.referenceId).split("#")[0] : r.referenceId,
           referenceType: r.referenceType,
           quantity: Number(r.quantity),
           uom: r.uom,
@@ -7775,7 +7778,7 @@ export class WarehouseService {
         .set({ status: "Picking", updatedAt: new Date() })
         .where(
           and(
-            validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
             or(
               eq(shipmentOrders.shipmentNumber, id),
               eq(shipmentOrders.shipmentNumber, cleanRef),
@@ -7789,7 +7792,7 @@ export class WarehouseService {
         .set({ status: "IN_PRODUCTION", updatedAt: new Date() })
         .where(
           and(
-            validTenant ? eq(customerOrders.tenantId, tenantId) : sql`1=1`,
+            eq(customerOrders.tenantId, requireTenantId(tenantId)),
             eq(customerOrders.orderNumber, cleanRef)
           )
         );
@@ -7843,7 +7846,7 @@ export class WarehouseService {
       const [lot] = await db
         .select()
         .from(inventoryLots)
-        .where(and(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`, eq(inventoryLots.lotNumber, lotNumber)))
+        .where(and(eq(inventoryLots.tenantId, requireTenantId(tenantId)), eq(inventoryLots.lotNumber, lotNumber)))
         .limit(1);
 
       if (lot) {
@@ -7889,7 +7892,7 @@ export class WarehouseService {
         .from(shipmentOrders)
         .where(
           and(
-            validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
+            eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
             or(eq(shipmentOrders.shipmentNumber, String(orderRef)), eq(shipmentOrders.orderNumber, String(orderRef)))
           )
         )
@@ -8054,7 +8057,7 @@ export class WarehouseService {
       .select({ id: finishedGoods.id })
       .from(finishedGoods)
       .where(and(
-        validTenant ? eq(finishedGoods.tenantId, tenantId) : sql`1=1`,
+        eq(finishedGoods.tenantId, requireTenantId(tenantId)),
         eq(finishedGoods.palletSerial, palletNumber)
       ))
       .limit(1);
@@ -8083,7 +8086,7 @@ export class WarehouseService {
       .leftJoin(skus, eq(inventoryLots.skuId, skus.id))
       .leftJoin(locationBins, eq(inventoryLots.locationBinId, locationBins.id))
       .where(and(
-        validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`,
+        eq(inventoryLots.tenantId, requireTenantId(tenantId)),
         eq(inventoryLots.lotNumber, lotNumber)
       ))
       .limit(1);
@@ -8153,7 +8156,7 @@ export class WarehouseService {
         })
         .where(
           and(
-            validTenant ? eq(finishedGoods.tenantId, tenantId) : sql`1=1`,
+            eq(finishedGoods.tenantId, requireTenantId(tenantId)),
             or(
               eq(finishedGoods.palletSerial, id),
               eq(finishedGoods.finishedLot, targetLot),
@@ -8177,7 +8180,7 @@ export class WarehouseService {
           .set({ status: nextShipStatus, updatedAt: new Date() })
           .where(
             and(
-              validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`,
+              eq(shipmentOrders.tenantId, requireTenantId(tenantId)),
               or(
                 inArray(shipmentOrders.batchLot, matchedLots),
                 ...matchedLots.map(l => ilike(shipmentOrders.finishedGoods, `%${l}%`))
@@ -8279,7 +8282,8 @@ export class WarehouseService {
   async toggleShipmentTrackingStatus(tenantId: string, id: string, newStatus?: string) {
     let nextStatus = newStatus;
     if (!nextStatus) {
-      const existing = (await db.select().from(shipmentOrders).where(sql`id::text = ${id} OR shipment_number = ${id} OR tracking_number = ${id}`).limit(1))[0];
+      const existing = (await db.select().from(shipmentOrders).where(and(eq(shipmentOrders.tenantId, requireTenantId(tenantId)), sql`(id::text = ${id} OR shipment_number = ${id} OR tracking_number = ${id})`)).limit(1))[0];
+      if (!existing) throw new NotFoundError(`Shipment '${id}' not found`);
       if (existing?.status === "Dispatched") nextStatus = "In Transit";
       else if (existing?.status === "In Transit") nextStatus = "Delivered";
       else if (existing?.status === "Delivered") nextStatus = "In Transit";
@@ -8292,8 +8296,9 @@ export class WarehouseService {
         status: nextStatus,
         updatedAt: new Date()
       })
-      .where(sql`id::text = ${id} OR shipment_number = ${id} OR tracking_number = ${id}`)
+      .where(and(eq(shipmentOrders.tenantId, requireTenantId(tenantId)), sql`(id::text = ${id} OR shipment_number = ${id} OR tracking_number = ${id})`))
       .returning();
+    if (!updated) throw new NotFoundError(`Shipment '${id}' not found`);
 
     return {
       success: true,
@@ -8314,7 +8319,7 @@ export class WarehouseService {
       const dbDocs = await db
         .select()
         .from(documents)
-        .where(and(validTenant ? eq(documents.tenantId, tenantId) : sql`1=1`, ilike(documents.category, "%WAREHOUSE%")))
+        .where(and(eq(documents.tenantId, requireTenantId(tenantId)), ilike(documents.category, "%WAREHOUSE%")))
         .orderBy(desc(documents.effectiveDate))
         .limit(25);
 
@@ -8328,9 +8333,9 @@ export class WarehouseService {
       }));
 
       if (reports.length === 0) {
-        const [lotsCountRes] = await db.select({ count: sql<number>`count(*)` }).from(inventoryLots).where(validTenant ? eq(inventoryLots.tenantId, tenantId) : sql`1=1`);
-        const [rcvCountRes] = await db.select({ count: sql<number>`count(*)` }).from(wmsReceiving).where(validTenant ? eq(wmsReceiving.tenantId, tenantId) : sql`1=1`);
-        const [shipCountRes] = await db.select({ count: sql<number>`count(*)` }).from(shipmentOrders).where(validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`);
+        const [lotsCountRes] = await db.select({ count: sql<number>`count(*)` }).from(inventoryLots).where(eq(inventoryLots.tenantId, requireTenantId(tenantId)));
+        const [rcvCountRes] = await db.select({ count: sql<number>`count(*)` }).from(wmsReceiving).where(eq(wmsReceiving.tenantId, requireTenantId(tenantId)));
+        const [shipCountRes] = await db.select({ count: sql<number>`count(*)` }).from(shipmentOrders).where(eq(shipmentOrders.tenantId, requireTenantId(tenantId)));
         const today = new Date().toISOString().split("T")[0];
         reports = [
           { id: "WH-RPT-01", name: `Live Inventory Valuation & Lot Ledger (${Number(lotsCountRes?.count || 0)} Lots)`, date: today, type: "WAREHOUSE_VALUATION", format: "PDF" },
@@ -8402,7 +8407,7 @@ export class WarehouseService {
         .from(notifications)
         .where(
           and(
-            validTenant ? eq(notifications.tenantId, tenantId) : sql`1=1`,
+            eq(notifications.tenantId, requireTenantId(tenantId)),
             or(eq(notifications.targetRole, "WAREHOUSE"), eq(notifications.category, "WAREHOUSE"))
           )
         )
@@ -8462,7 +8467,7 @@ export class WarehouseService {
       .set({ isRead: true })
       .where(
         and(
-          validTenant ? eq(notifications.tenantId, tenantId) : sql`1=1`,
+          eq(notifications.tenantId, requireTenantId(tenantId)),
           or(eq(notifications.targetRole, "WAREHOUSE"), eq(notifications.category, "WAREHOUSE"))
         )
       )
@@ -8495,7 +8500,7 @@ export class WarehouseService {
       .delete(notifications)
       .where(
         and(
-          validTenant ? eq(notifications.tenantId, tenantId) : sql`1=1`,
+          eq(notifications.tenantId, requireTenantId(tenantId)),
           or(eq(notifications.targetRole, "WAREHOUSE"), eq(notifications.category, "WAREHOUSE"))
         )
       )
@@ -8530,14 +8535,14 @@ export class WarehouseService {
         userRow = u;
       }
 
-      const staffList = await db.select().from(staff).where(validTenant ? eq(staff.tenantId, tenantId) : sql`1=1`);
+      const staffList = await db.select().from(staff).where(eq(staff.tenantId, requireTenantId(tenantId)));
       staffRow = staffList.find(s => (s.designation || "").toLowerCase().includes("warehouse") || (s.designation || "").toLowerCase().includes("receiv")) || staffList[0];
 
-      const dispatchedShipments = await db.select().from(shipmentOrders).where(and(validTenant ? eq(shipmentOrders.tenantId, tenantId) : sql`1=1`, eq(shipmentOrders.status, "Dispatched")));
-      const dispatchedFgs = await db.select().from(finishedGoods).where(and(validTenant ? eq(finishedGoods.tenantId, tenantId) : sql`1=1`, eq(finishedGoods.shipmentStatus, "Dispatched")));
+      const dispatchedShipments = await db.select().from(shipmentOrders).where(and(eq(shipmentOrders.tenantId, requireTenantId(tenantId)), eq(shipmentOrders.status, "Dispatched")));
+      const dispatchedFgs = await db.select().from(finishedGoods).where(and(eq(finishedGoods.tenantId, requireTenantId(tenantId)), eq(finishedGoods.shipmentStatus, "Dispatched")));
       palletsDispatched = Math.max(dispatchedShipments.length, dispatchedFgs.length);
 
-      const ccRows = await db.select().from(inventoryTransactions).where(and(validTenant ? eq(inventoryTransactions.tenantId, tenantId) : sql`1=1`, eq(inventoryTransactions.type, "CYCLE_COUNT")));
+      const ccRows = await db.select().from(inventoryTransactions).where(and(eq(inventoryTransactions.tenantId, requireTenantId(tenantId)), eq(inventoryTransactions.type, "CYCLE_COUNT")));
       if (ccRows.length > 0) {
         const exactCount = ccRows.filter(c => Number(c.quantity) === 0).length;
         cycleCountAccuracy = `${((exactCount / ccRows.length) * 100).toFixed(1)}%`;
@@ -8576,7 +8581,7 @@ export class WarehouseService {
     let updatedCert: any = null;
 
     try {
-      const staffList = await db.select().from(staff).where(validTenant ? eq(staff.tenantId, tenantId) : sql`1=1`);
+      const staffList = await db.select().from(staff).where(eq(staff.tenantId, requireTenantId(tenantId)));
       const staffRow = staffList.find(s => (s.designation || "").toLowerCase().includes("warehouse") || (s.designation || "").toLowerCase().includes("receiv")) || staffList[0];
       const existingCerts = (staffRow?.certifications as any) || {};
       const currentList: any[] = Array.isArray(existingCerts.warehouseCerts) && existingCerts.warehouseCerts.length > 0

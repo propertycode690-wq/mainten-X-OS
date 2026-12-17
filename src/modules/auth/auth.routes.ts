@@ -55,6 +55,19 @@ export async function authRoutes(fastify: FastifyInstance) {
   );
 
   fastify.post(
+    "/signature-pin",
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ["Authentication"],
+        summary: "Set or change own e-signature PIN (requires current password)",
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    authController.setSignaturePin.bind(authController)
+  );
+
+  fastify.post(
     "/logout",
     {
       schema: {

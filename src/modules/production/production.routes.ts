@@ -2,6 +2,7 @@ import { FastifyInstance } from "fastify";
 import { productionController } from "./production.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
+import { ForbiddenError } from "../../shared/errors/AppError.js";
 
 export async function productionRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
@@ -15,6 +16,15 @@ export async function productionRoutes(fastify: FastifyInstance) {
 
     const url = request.url.split("?")[0];
     const method = request.method.toUpperCase();
+
+    // Creating production orders is a planning decision. Floor roles (operator, line lead, QA, warehouse,
+    // maintenance) hold production.create for execution endpoints, so guard order creation by role.
+    if (method === "POST" && /\/production\/orders(\/processing|\/from-schedule)?\/?$/.test(url)) {
+      const orderCreators = ["planner", "supervisor", "plant_manager"];
+      if (!orderCreators.includes(String(user.role || "").toLowerCase())) {
+        throw new ForbiddenError(`Access denied for role [${user.role}]: production orders are created by Planning.`);
+      }
+    }
 
     let requiredPerm: string | string[] | null = null;
 

@@ -2,6 +2,7 @@ import { FastifyInstance } from "fastify";
 import { qualityController } from "./quality.controller.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorizeRoles } from "../../middleware/authorize.js";
+import { ForbiddenError } from "../../shared/errors/AppError.js";
 
 export async function qualityRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
@@ -9,6 +10,26 @@ export async function qualityRoutes(fastify: FastifyInstance) {
     "quality", "supervisor", "line_lead", "operator", "plant_manager",
     "admin", "company_admin", "system_admin", "super_admin", "master_admin",
   ]));
+
+  // QA decisions (release / reject / disposition / hold release / specification changes) belong to Quality.
+  // Floor roles keep read access and can still record CCP checks and raise holds.
+  const qaDecisionRoles = ["quality", "admin", "company_admin", "system_admin", "super_admin", "master_admin"];
+  const qaDecisionRoutes: RegExp[] = [
+    /\/release\/authorize$/,
+    /\/release\/(approved|blocked)\/toggle$/,
+    /\/holds\/(release|review)$/,
+    /\/disposition\/(release|authorize)$/,
+    /\/specs(\/toggle-ccp)?$/,
+  ];
+  fastify.addHook("preHandler", async (request) => {
+    if (request.method === "GET") return;
+    const url = request.url.split("?")[0];
+    if (!qaDecisionRoutes.some((rx) => rx.test(url))) return;
+    const role = String((request as any).user?.role || "").toLowerCase();
+    if (!qaDecisionRoles.includes(role)) {
+      throw new ForbiddenError(`Access denied for role [${role}]: this is a Quality decision.`);
+    }
+  });
 
   fastify.get("/summary", { schema: { tags: ["Quality & QMS"], summary: "Quality Control Dashboard KPI Summary" } }, qualityController.getQualitySummary.bind(qualityController));
   fastify.get("/dashboard", { schema: { tags: ["Quality & QMS"], summary: "Quality Control Dashboard KPI Summary (Alias)" } }, qualityController.getQualitySummary.bind(qualityController));

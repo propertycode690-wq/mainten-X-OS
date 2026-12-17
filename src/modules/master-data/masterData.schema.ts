@@ -56,7 +56,7 @@ export const createBomSchema = z.object({
 export type CreateBomInput = z.infer<typeof createBomSchema>;
 
 export const routingStepSchema = z.object({
-  sequence: z.coerce.number().default(10),
+  sequence: z.coerce.number().int().positive().optional(), // service assigns 10, 20, 30… when omitted
   operationCode: z.string().min(1),
   operationName: z.string().min(1),
   workCenterId: z.string().uuid().optional().nullable(),

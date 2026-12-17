@@ -183,6 +183,23 @@ export class AuthController {
     );
   }
 
+  async setSignaturePin(request: FastifyRequest, reply: FastifyReply) {
+    const body = (request.body as any) || {};
+    const user = request.user;
+    await authService.setDigitalSignaturePin(user.userId, user.tenantId, body.currentPassword, body.pin);
+    await logAuditTrail({
+      tenantId: user.tenantId,
+      plantId: user.plantId,
+      userId: user.userId,
+      action: "SIGNATURE_PIN_SET",
+      entityType: "User",
+      entityId: user.userId,
+      newValues: { changedAt: new Date().toISOString() },
+      ipAddress: request.ip,
+    });
+    return reply.send(formatSuccess({ updated: true }, "Electronic signature PIN updated"));
+  }
+
   async digitalSignOff(request: FastifyRequest, reply: FastifyReply) {
     const input = digitalSignOffSchema.parse(request.body);
     const user = request.user;

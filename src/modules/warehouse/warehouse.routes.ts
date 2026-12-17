@@ -5,10 +5,21 @@ import { authorizeRoles } from "../../middleware/authorize.js";
 
 export async function warehouseRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
-  fastify.addHook("preHandler", authorizeRoles([
+  const warehouseRoles = [
     "warehouse", "plant_manager", "supervisor", "line_lead", "operator", "planner",
     "admin", "company_admin", "system_admin", "super_admin", "master_admin",
-  ]));
+  ];
+  const warehouseGuard = authorizeRoles(warehouseRoles);
+  // Inbound material inspection is a QA decision: Quality may call only this route.
+  const inspectionGuard = authorizeRoles([...warehouseRoles, "quality"]);
+  // Outbound stock movements (allocate, pick, pack, dispatch) are warehouse decisions, not floor roles.
+  const outboundGuard = authorizeRoles(["warehouse", "plant_manager", "admin", "company_admin", "system_admin", "super_admin", "master_admin"]);
+  fastify.addHook("preHandler", async (request, reply) => {
+    const url = request.routeOptions?.url || "";
+    if (url.endsWith("/wms/inspect-accept")) return inspectionGuard(request, reply);
+    if (request.method !== "GET" && /\/(shipping|picking)(\/|$)/.test(url)) return outboundGuard(request, reply);
+    return warehouseGuard(request, reply);
+  });
 
   fastify.get("/lots", { schema: { tags: ["Warehouse & WMS"], summary: "List Inventory Lots (Raw, Packaging, Finished Goods)" } }, warehouseController.getLots.bind(warehouseController));
   fastify.post("/lots", { schema: { tags: ["Warehouse & WMS"], summary: "Create / Receive New Lot" } }, warehouseController.createLot.bind(warehouseController));

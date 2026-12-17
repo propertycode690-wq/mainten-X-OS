@@ -1,6 +1,7 @@
 import { buildApp } from "./app.js";
 import { env } from "./config/env.js";
 import { checkDatabaseConnection } from "./config/database.js";
+import { runCoreAuthMigration } from "./db/migrate-core-auth.js";
 import { migrateIntegrations } from "./migrate-integrations.js";
 import { runQualitySanitationMigration } from "./db/migrate-quality-sanitation.js";
 import { runQualityChecksMigration } from "./db/migrate-quality-checks.js";
@@ -12,6 +13,7 @@ import { runQaGovernanceMigration } from "./db/migrate-qa-governance.js";
 import { runMaintenanceMigration } from "./db/migrate-maintenance.js";
 import { runProductionOrdersMigration } from "./db/migrate-production-orders.js";
 import { runTask34Migration } from "./db/migrate-task34-ccp-evaluation.js";
+import { runDeliveryAuditMigration } from "./db/migrate-delivery-audit.js";
 
 async function start() {
   const app = await buildApp();
@@ -19,81 +21,62 @@ async function start() {
   // Check database connection
   await checkDatabaseConnection();
 
-  // Ensure Production Orders DB schema is verified
+  // Run startup schema verifications quietly (keep warnings/errors visible)
+  const { runMasterDataMigration } = await import("./db/migrate-master-execution.js");
+  const { runPlanningMigration } = await import("./db/migrate-warehouse-planning.js");
+  const startupMigrations: Array<[string, () => Promise<unknown>]> = [
+    ["Core Auth", runCoreAuthMigration],
+    ["Master Data", runMasterDataMigration],
+    ["Planning", runPlanningMigration],
+    ["Production Orders", runProductionOrdersMigration],
+    ["Maintenance", runMaintenanceMigration],
+    ["Integrations", migrateIntegrations],
+    ["Quality & Sanitation", runQualitySanitationMigration],
+    ["Quality Checks", runQualityChecksMigration],
+    ["Task 34", runTask34Migration],
+    ["Quality Events", runQualityEventsMigration],
+    ["Batch Quality", runBatchQualityMigration],
+    ["QA Release", runQaReleaseMigration],
+    ["QA Disposition", runQaDispositionMigration],
+    ["QA Governance", runQaGovernanceMigration],
+    ["Delivery Audit Alignment", runDeliveryAuditMigration],
+  ];
+
+  const originalConsoleLog = console.log;
+  let migrationWarnings = 0;
+  console.log = () => {};
   try {
-    await runProductionOrdersMigration();
+    for (const [label, migrateFn] of startupMigrations) {
+      try {
+        await migrateFn();
+      } catch (err: any) {
+        migrationWarnings += 1;
+        console.warn(`⚠️ ${label} auto-migration check warning:`, err.message);
+      }
+    }
+  } finally {
+    console.log = originalConsoleLog;
+  }
+  console.log(
+    migrationWarnings === 0
+      ? "✅ Database connected & schema verified."
+      : `⚠️ Database connected with ${migrationWarnings} schema warning(s).`
+  );
+
+  // Ensure Warehouse, Procurement, Lot Traceability & Inventory DB tables are verified
+  try {
+    const { runWarehouseMigration } = await import("./db/migrate-warehouse-planning.js");
+    await runWarehouseMigration();
   } catch (err: any) {
-    console.warn("⚠️ Production Orders auto-migration check warning:", err.message);
+    console.warn("⚠️ Warehouse auto-migration check warning:", err.message);
   }
 
-  // Ensure Maintenance DB schema (assets columns, spare_parts, pm_schedules, notifications) are verified
+  // Ensure Production Execution, CI, Plant Manager & Remaining Module DB tables are verified
   try {
-    await runMaintenanceMigration();
+    const { runExecutionAndModulesMigration } = await import("./db/migrate-master-execution.js");
+    await runExecutionAndModulesMigration();
   } catch (err: any) {
-    console.warn("⚠️ Maintenance auto-migration check warning:", err.message);
-  }
-
-  // Ensure third-party & IoT schema migrations (e.g. machine_telemetry, iot_gateways) are applied
-  try {
-    await migrateIntegrations();
-  } catch (err: any) {
-    console.warn("⚠️ Integrations auto-migration check warning:", err.message);
-  }
-
-  // Ensure Quality & Sanitation DB tables (preop_checks, sanitation_cip_steps, allergen_audits, line_readiness, cleaning_verifications) are verified
-  try {
-    await runQualitySanitationMigration();
-  } catch (err: any) {
-    console.warn("⚠️ Quality & Sanitation auto-migration check warning:", err.message);
-  }
-
-  // Ensure Quality Checks DB tables (ccp_checks, process_checks, quality_specs) are verified
-  try {
-    await runQualityChecksMigration();
-  } catch (err: any) {
-    console.warn("⚠️ Quality Checks auto-migration check warning:", err.message);
-  }
-
-  // Ensure Task 34 CCP Evaluation & Revisions DB tables are verified
-  try {
-    await runTask34Migration();
-  } catch (err: any) {
-    console.warn("⚠️ Task 34 auto-migration check warning:", err.message);
-  }
-
-  // Ensure Quality Events DB tables (deviations, quality_holds, ncrs, quality_investigations) are verified
-  try {
-    await runQualityEventsMigration();
-  } catch (err: any) {
-    console.warn("⚠️ Quality Events auto-migration check warning:", err.message);
-  }
-
-  // Ensure Batch Quality DB tables (batch_quality_reviews, batch_history, batch_quality_records) are verified
-  try {
-    await runBatchQualityMigration();
-  } catch (err: any) {
-    console.warn("⚠️ Batch Quality auto-migration check warning:", err.message);
-  }
-
-  // Ensure QA Release DB tables (qa_release_queue, qa_approved_releases, quality_holds) are verified
-  try {
-    await runQaReleaseMigration();
-  } catch (err: any) {
-    console.warn("⚠️ QA Release auto-migration check warning:", err.message);
-  }
-
-  // Ensure QA Disposition DB tables (qa_disposition_records) are verified
-  try {
-    await runQaDispositionMigration();
-  } catch (err: any) {
-    console.warn("⚠️ QA Disposition auto-migration check warning:", err.message);
-  }
-
-  // Ensure QA Governance DB tables (capa_records, qa_audit_trail, qa_reports, qa_notifications, qa_profiles) are verified
-  try {
-    await runQaGovernanceMigration();
-  } catch (err: any) {
-    console.warn("⚠️ QA Governance auto-migration check warning:", err.message);
+    console.warn("⚠️ Execution & Modules auto-migration check warning:", err.message);
   }
 
   try {

@@ -11,7 +11,7 @@ import {
   toggleLineReadinessSchema
 } from "./quality.schema.js";
 import { formatSuccess } from "../../shared/utils/responseFormatter.js";
-import { resolvePlantId } from "../../shared/utils/tenantContext.js";
+import { resolvePlantId, requireTenantId } from "../../shared/utils/tenantContext.js";
 
 export class QualityController {
   async getQualitySummary(request: FastifyRequest, reply: FastifyReply) {
@@ -33,7 +33,7 @@ export class QualityController {
   }
 
   async deleteCcpCheck(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.deleteCcpCheck(tenantId, request.params.id);
     return reply.send(formatSuccess(data, "CCP check deleted successfully"));
   }
@@ -44,13 +44,13 @@ export class QualityController {
   }
 
   async getQaReleaseMetrics(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.getQaReleaseMetrics(tenantId);
     return reply.send(formatSuccess(data));
   }
 
   async getBatchReleaseDossier(request: FastifyRequest<{ Params: { batchId: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "0bf4f354-4e0e-41f3-9974-e24de98d25ff";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.getBatchReleaseDossier(tenantId, request.params.batchId);
     return reply.send(formatSuccess(data));
   }
@@ -225,7 +225,7 @@ export class QualityController {
   }
 
   async deleteProductCheck(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.deleteProductCheck(tenantId, request.params.id);
     return reply.send(formatSuccess(data, "Product check deleted successfully"));
   }
@@ -558,7 +558,7 @@ export class QualityController {
   }
 
   async getQualityRecords(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.listQualityRecords(tenantId);
     return reply.send(formatSuccess(data));
   }
@@ -569,31 +569,31 @@ export class QualityController {
   }
 
   async getDeviationCategories(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.getDeviationCategories(tenantId);
     return reply.send(formatSuccess(data));
   }
 
   async saveDeviationCategory(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.saveDeviationCategory(tenantId, request.body as any);
     return reply.status(201).send(formatSuccess(data, "Deviation category saved successfully"));
   }
 
   async deleteDeviationCategory(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.deleteDeviationCategory(tenantId, request.params.id);
     return reply.send(formatSuccess(data, "Deviation category deleted successfully"));
   }
 
   async deleteDeviation(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.deleteDeviation(tenantId, request.params.id);
     return reply.send(formatSuccess(data, data.message));
   }
 
   async deleteQualityHold(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
-    const tenantId = (request as any).user?.tenantId || (request.headers["x-tenant-id"] as string) || "5bce8458-909a-4dd2-b221-614c32ac7c89";
+    const tenantId = requireTenantId((request as any).user?.tenantId);
     const data = await qualityService.deleteQualityHold(tenantId, request.params.id);
     return reply.send(formatSuccess(data, data.message));
   }

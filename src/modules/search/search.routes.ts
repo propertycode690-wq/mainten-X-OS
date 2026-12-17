@@ -1,6 +1,8 @@
 import { FastifyReply, FastifyRequest, FastifyInstance } from "fastify";
+import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { formatSuccess } from "../../shared/utils/responseFormatter.js";
 import { authenticate } from "../../middleware/authenticate.js";
+import { db, batches, productionOrders, inventoryLots, skus, assets, workOrders } from "../../db/index.js";
 
 export async function searchRoutes(fastify: FastifyInstance) {
   fastify.addHook("preHandler", authenticate);
@@ -20,65 +22,81 @@ export async function searchRoutes(fastify: FastifyInstance) {
       },
     },
     async (request: FastifyRequest<{ Querystring: { q?: string } }>, reply: FastifyReply) => {
-      const q = (request.query.q || "").toLowerCase().trim();
+      const q = (request.query.q || "").trim();
+      const tenantId = request.user?.tenantId;
+      if (!tenantId) {
+        return reply.send(formatSuccess([]));
+      }
 
-      const searchIndex = [
-        {
+      const like = q ? `%${q}%` : null;
+
+      const [batchRows, orderRows, lotRows, skuRows, assetRows, woRows] = await Promise.all([
+        db.select().from(batches)
+          .where(like ? and(eq(batches.tenantId, tenantId), ilike(batches.batchNumber, like)) : eq(batches.tenantId, tenantId))
+          .orderBy(desc(batches.createdAt)).limit(4).catch(() => []),
+        db.select().from(productionOrders)
+          .where(like ? and(eq(productionOrders.tenantId, tenantId), ilike(productionOrders.orderNumber, like)) : eq(productionOrders.tenantId, tenantId))
+          .orderBy(desc(productionOrders.createdAt)).limit(4).catch(() => []),
+        db.select().from(inventoryLots)
+          .where(like ? and(eq(inventoryLots.tenantId, tenantId), or(ilike(inventoryLots.lotNumber, like), ilike(inventoryLots.supplierLotNumber, like), ilike(inventoryLots.supplierName, like))) : eq(inventoryLots.tenantId, tenantId))
+          .orderBy(desc(inventoryLots.createdAt)).limit(4).catch(() => []),
+        db.select().from(skus)
+          .where(like ? and(eq(skus.tenantId, tenantId), or(ilike(skus.skuCode, like), ilike(skus.name, like))) : eq(skus.tenantId, tenantId))
+          .limit(4).catch(() => []),
+        db.select().from(assets)
+          .where(like ? and(eq(assets.tenantId, tenantId), or(ilike(assets.assetCode, like), ilike(assets.name, like))) : eq(assets.tenantId, tenantId))
+          .limit(4).catch(() => []),
+        db.select().from(workOrders)
+          .where(like ? and(eq(workOrders.tenantId, tenantId), or(ilike(workOrders.woNumber, like), ilike(workOrders.title, like))) : eq(workOrders.tenantId, tenantId))
+          .orderBy(desc(workOrders.createdAt)).limit(4).catch(() => []),
+      ]);
+
+      const results = [
+        ...lotRows.map((l: any) => ({
           type: "360° Traceability Lot",
-          code: "LOT-RM-ORG-4402",
-          title: "LOT-RM-ORG-4402 — Valencia Organic Orange Juice Concentrate 65° Brix",
-          subtitle: "Raw Material Lot • Supplier: SunGrow Organic Citrus Ltd",
+          code: l.lotNumber,
+          title: `${l.lotNumber} — ${l.supplierName || l.lotType || "Inventory Lot"}`,
+          subtitle: `${l.lotType || "LOT"} • Status: ${l.status || "—"}`,
           route: "/warehouse/traceability",
-        },
-        {
-          type: "360° Traceability Lot",
-          code: "LOT-FG-2026-0885",
-          title: "LOT-FG-2026-0885 — Sparkling Organic Orange Soda 330ml Can",
-          subtitle: "Finished Good Lot • 21 CFR QA Released",
-          route: "/warehouse/traceability",
-        },
-        {
+        })),
+        ...batchRows.map((b: any) => ({
           type: "Production Batch (eBR)",
-          code: "BAT-2026-0885",
-          title: "BAT-2026-0885 — Sparkling Organic Orange Soda",
-          subtitle: "Tank T-01 • Progress: 80% • Step 4 CCP Check",
+          code: b.batchNumber,
+          title: `${b.batchNumber} — ${b.recipeVersion || "Batch"}`,
+          subtitle: `Status: ${b.status || "—"} • Volume: ${b.targetVolume ?? 0} ${b.uom || ""}`,
           route: "/production/batches",
-        },
-        {
+        })),
+        ...orderRows.map((o: any) => ({
           type: "Production Order",
-          code: "PO-2026-001",
-          title: "PO-2026-001 — 500ml Sparkling Citrus Soda",
-          subtitle: "Line 1 Bottling • Target: 10,000 Units • Status: RUNNING",
+          code: o.orderNumber,
+          title: `${o.orderNumber} — ${o.orderType || "PRODUCTION"}`,
+          subtitle: `Target: ${o.targetQuantity ?? 0} ${o.uom || ""} • Status: ${o.status || "—"}`,
           route: "/production/orders",
-        },
-        {
-          type: "Critical Control Point",
-          code: "CCP-1",
-          title: "CCP-1 — Pasteurizer Thermal Kill Step (≥83.1°C)",
-          subtitle: "HACCP Parameter • Current: 83.4°C (PASS)",
-          route: "/quality/checks/ccp",
-        },
-        {
+        })),
+        ...skuRows.map((s: any) => ({
+          type: "SKU / Product",
+          code: s.skuCode,
+          title: `${s.skuCode} — ${s.name}`,
+          subtitle: `${s.category || "SKU"} • UOM: ${s.uom || "—"}`,
+          route: "/master-data/skus",
+        })),
+        ...assetRows.map((a: any) => ({
           type: "Asset / Machine",
-          code: "FM-001",
-          title: "FM-001 - Rotary Filling Machine",
-          subtitle: "Line 1 Bottling • Health: 92% (MTBF 412.5 hrs)",
-          route: "/assets/360?id=FM-001",
-        },
-        {
+          code: a.assetCode || a.assetId || a.id,
+          title: `${a.assetCode || a.assetId || "ASSET"} — ${a.name}`,
+          subtitle: `Status: ${a.status || "ACTIVE"}`,
+          route: `/assets/360?id=${encodeURIComponent(a.assetCode || a.id)}`,
+        })),
+        ...woRows.map((w: any) => ({
           type: "Work Order",
-          code: "WO-2026-0891",
-          title: "WO-2026-0891 - Fill Valve Seal Gasket Replacement",
-          subtitle: "FM-001 • Status: IN_PROGRESS • Priority: HIGH",
-          route: "/work-orders/open?view=WO-2026-0891",
-        },
+          code: w.woNumber,
+          title: `${w.woNumber} — ${w.title}`,
+          subtitle: `Status: ${w.status || "OPEN"} • Priority: ${w.priority || "MEDIUM"}`,
+          route: `/work-orders/open?view=${encodeURIComponent(w.woNumber || w.id)}`,
+        })),
       ];
 
-      const matches = !q
-        ? searchIndex.slice(0, 5)
-        : searchIndex.filter((item) => item.code.toLowerCase().includes(q) || item.title.toLowerCase().includes(q) || item.type.toLowerCase().includes(q));
-
-      return reply.send(formatSuccess(matches));
+      return reply.send(formatSuccess(q ? results : results.slice(0, 8)));
     }
   );
 }

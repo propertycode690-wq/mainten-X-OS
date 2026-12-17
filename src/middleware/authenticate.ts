@@ -47,14 +47,23 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
   }
 
   const assignedRoles = await db
-    .select({ id: roles.id, tenantId: roles.tenantId, code: roles.code })
+    .select({ id: roles.id, tenantId: roles.tenantId, code: roles.code, isSystem: roles.isSystem })
     .from(roles)
     .innerJoin(userRoles, eq(userRoles.roleId, roles.id))
     .where(eq(userRoles.userId, identity.id));
-  const [primaryRole] = identity.roleId
-    ? await db.select({ id: roles.id, tenantId: roles.tenantId, code: roles.code }).from(roles).where(eq(roles.id, identity.roleId)).limit(1)
-    : assignedRoles;
-  if (primaryRole && primaryRole.tenantId && primaryRole.tenantId !== tenantId) {
+  const directRoles = identity.roleId
+    ? await db
+        .select({ id: roles.id, tenantId: roles.tenantId, code: roles.code, isSystem: roles.isSystem })
+        .from(roles)
+        .where(eq(roles.id, identity.roleId))
+        .limit(1)
+    : [];
+  const candidateRoles = [...directRoles, ...assignedRoles];
+  const primaryRole =
+    candidateRoles.find((r) => r.tenantId === tenantId) ||
+    candidateRoles.find((r) => r.tenantId === null || r.isSystem) ||
+    candidateRoles[0];
+  if (primaryRole && !primaryRole.isSystem && primaryRole.tenantId && primaryRole.tenantId !== tenantId) {
     throw new UnauthorizedError("Assigned role is outside the authenticated organization", "ROLE_TENANT_MISMATCH");
   }
 
@@ -81,6 +90,6 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
   claims.tenantId = identity.tenantId;
   claims.plantId = plantId;
   claims.roleId = primaryRole?.id;
-  claims.role = primaryRole?.code || (identity.isMasterAdmin ? "master_admin" : "");
+  claims.role = identity.isMasterAdmin ? "master_admin" : (primaryRole?.code || "");
   claims.isMasterAdmin = identity.isMasterAdmin;
 }

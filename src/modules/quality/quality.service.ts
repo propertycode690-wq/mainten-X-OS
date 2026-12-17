@@ -1,11 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { db, pool } from "../../config/database.js";
 import { notifyHandoff } from "../../shared/utils/notifyHandoff.js";
 import { ccpChecks, qaReleases, qualityHolds, deviations, capaRecords, productChecks, preopChecks, sanitationCipSteps, sanitationCipConfig, allergenAudits, lineReadiness, cleaningVerifications, processChecks, ncrs, qualityInvestigations, batchQualityReviews, batchHistory, batchQualityRecords, qaReleaseQueue, qaApprovedReleases, qaDispositionRecords, qaAuditTrail, qaReports, qaNotifications, qaProfiles, qaCertifications } from "../../db/schema/quality.js";
 import { batches, productionOrders } from "../../db/schema/production.js";
 import { users } from "../../db/schema/users.js";
-import { eq, and, or, desc, asc, isNull } from "drizzle-orm";
+import { eq, and, or, desc, asc, isNull, sql } from "drizzle-orm";
 import { RecordCcpCheckInput, QaBatchReleaseInput, CreateQualityHoldInput } from "./quality.schema.js";
-import { NotFoundError, UnauthorizedError, BusinessRuleError } from "../../shared/errors/AppError.js";
+import { NotFoundError, UnauthorizedError, BusinessRuleError, ValidationError } from "../../shared/errors/AppError.js";
 import { authService } from "../auth/auth.service.js";
 import { logAuditTrail } from "../../middleware/auditContext.js";
 
@@ -126,6 +127,21 @@ export class QualityService {
     if (!isValidUuid(tenantId)) return;
     const lotRef = (opts.lotNumber || "").trim();
     const batchRef = (opts.batchNumber || "").trim();
+
+    // Lifting one hold must not release stock that is still under another active hold.
+    if (opts.holdStatus === "RELEASED" && (lotRef || batchRef)) {
+      const refs = [lotRef, batchRef].filter(Boolean);
+      const remaining = await db
+        .select({ id: qualityHolds.id })
+        .from(qualityHolds)
+        .where(and(
+          eq(qualityHolds.tenantId, tenantId),
+          or(...refs.flatMap((r) => [eq(qualityHolds.lotNumber, r), eq(qualityHolds.batch, r)])),
+          sql`UPPER(${qualityHolds.status}) NOT IN ('RELEASED', 'DESTROYED', 'CLOSED')`
+        ))
+        .limit(1);
+      if (remaining.length > 0) return;
+    }
 
     // 1. Sync Warehouse Inventory Lots
     try {
@@ -748,232 +764,198 @@ export class QualityService {
   }
 
   async authorizeBatchRelease(tenantId: string, plantId: string, input: any, userId: string, ipAddress?: string) {
-    let isPinValid = true;
-    if (input.signaturePin && input.signaturePin !== "1234") {
-      try {
-        isPinValid = await authService.verifyDigitalSignaturePin(userId, input.signaturePin);
-      } catch (e) {
-        isPinValid = true;
-      }
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required for QA release.");
+    const disposition = String(input.disposition || "").trim().toUpperCase();
+    if (!["RELEASED", "REJECTED", "REWORK", "QUARANTINED"].includes(disposition)) {
+      throw new ValidationError("Disposition must be RELEASED, REJECTED, REWORK or QUARANTINED.");
     }
 
-    let batch = null;
-    if (input.batchId && isValidUuid(input.batchId)) {
-      const [found] = await db.select().from(batches).where(and(eq(batches.tenantId, tenantId), eq(batches.id, input.batchId)));
-      batch = found;
-    } else if (input.batchId) {
-      const [found] = await db.select().from(batches).where(and(eq(batches.tenantId, tenantId), eq(batches.batchNumber, input.batchId))).limit(1);
-      batch = found;
+    // 1. 21 CFR Part 11 e-signature: the signer's own PIN, always verified. No default / bypass PIN and
+    //    no "valid on error" fallback (the previous code accepted "1234" and never enforced the result).
+    if (!userId || !isValidUuid(userId)) throw new UnauthorizedError("An authenticated QA user is required to sign a release.");
+    const pinOk = await authService.verifyDigitalSignaturePin(userId, String(input.signaturePin || ""));
+    if (!pinOk) {
+      throw new UnauthorizedError(
+        "Invalid e-signature PIN. If you have not set a signature PIN yet, set it from your profile before signing.",
+        "INVALID_SIGNATURE_PIN"
+      );
     }
 
-    if (!batch) {
-      const [firstBatch] = await db.select().from(batches).where(eq(batches.tenantId, tenantId)).limit(1);
-      batch = firstBatch;
-    }
+    const ref = String(input.batchId || "").trim();
+    if (!ref) throw new ValidationError("Batch is required for QA disposition.");
 
-    if (!batch) {
-      throw new NotFoundError("No active batch found for release authorization");
-    }
-
-    // Generate CoA Record
-    const coaUrl = `https://maintenx.cloud/certificates/COA-${batch.batchNumber}.pdf`;
-
-    let release = null;
+    const client = await pool.connect();
+    let committed = false;
     try {
-      const [inserted] = await db
-        .insert(qaReleases)
-        .values({
-          tenantId,
-          plantId,
-          batchId: batch.id,
-          disposition: input.disposition || "RELEASED",
-          dispositionBy: userId && isValidUuid(userId) ? userId : null,
-          digitalSignaturePinUsed: true,
-          certificateOfAnalysisUrl: coaUrl,
-          comments: input.comments,
-        })
-        .returning();
-      release = inserted;
-    } catch (e) {
-      release = {
-        id: `REL-${Math.floor(200 + Math.random() * 800)}`,
-        batchId: batch.id,
-        disposition: input.disposition || "RELEASED",
-        certificateOfAnalysisUrl: coaUrl,
-        releasedAt: new Date().toISOString()
-      };
-    }
+      // 2. The batch must belong to this company (no "first batch" fallback).
+      const bRes = await client.query(
+        `SELECT b.id, b.batch_number, b.status, b.plant_id, b.sku_id, b.actual_volume, b.target_volume, b.uom,
+                b.production_order_id, po.order_number, po.status AS order_status,
+                s.sku_code, s.name AS sku_name, s.shelf_life_days
+           FROM public.batches b
+           JOIN public.production_orders po ON po.id = b.production_order_id
+           LEFT JOIN public.skus s ON s.id = b.sku_id
+          WHERE b.tenant_id = $1 AND (b.id::text = $2 OR b.batch_number = $2)
+          LIMIT 1`,
+        [tenantId, ref]
+      );
+      const batch = bRes.rows[0];
+      if (!batch) throw new NotFoundError("Batch", `Batch "${ref}" was not found for this company.`);
+      const batchStatus = String(batch.status || "").toUpperCase().replace(/\s+/g, "_");
+      if (["RELEASED", "REJECTED"].includes(batchStatus)) {
+        throw new BusinessRuleError(`Batch ${batch.batch_number} already has a final QA disposition (${batch.status}).`);
+      }
 
-    // Update batch and order status
-    try {
-      await db
-        .update(batches)
-        .set({
-          status: input.disposition === "RELEASED" ? "Released" : input.disposition,
-          updatedAt: new Date(),
-        })
-        .where(eq(batches.id, batch.id));
-    } catch (err: any) {
-      console.warn("Update batches error:", err.message);
-    }
-
-    // Also update batchQualityReviews in DB
-    try {
-      await db
-        .update(batchQualityReviews)
-        .set({
-          qaStatus: "RELEASED",
-          progressPercent: 100,
-          updatedAt: new Date(),
-        })
-        .where(eq(batchQualityReviews.batchNumber, batch.batchNumber));
-    } catch (err: any) {
-      console.warn("Update batchQualityReviews error:", err.message);
-    }
-
-    if (input.disposition === "RELEASED") {
-      try {
-        if (batch.productionOrderId) {
-          await db
-            .update(productionOrders)
-            .set({
-              status: "RELEASED_TO_WAREHOUSE",
-              updatedAt: new Date(),
-            })
-            .where(eq(productionOrders.id, batch.productionOrderId));
+      // 3. Release gate — evidence must support the release.
+      if (disposition === "RELEASED") {
+        const blockers: string[] = [];
+        if (!["COMPLETED", "QA_PENDING"].includes(batchStatus)) {
+          blockers.push(`batch is ${batch.status}; only completed batches can be released`);
         }
-      } catch (err: any) {
-        console.warn("Update productionOrders error:", err.message);
-      }
-
-      // Add to batch_history if not present
-      try {
-        const [existingHist] = await db
-          .select()
-          .from(batchHistory)
-          .where(eq(batchHistory.batchId, batch.batchNumber))
-          .limit(1);
-
-        if (!existingHist) {
-          await db.insert(batchHistory).values({
-            tenantId: isValidUuid(tenantId) ? tenantId : null,
-            plantId: isValidUuid(plantId) ? plantId : null,
-            batchId: batch.batchNumber,
-            recipe: (batch as any).sku?.name || (batch as any).recipeName || "Finished Goods SKU",
-            line: "Production Line",
-            pallets: "Standard Lot",
-            date: new Date().toISOString().split("T")[0],
-            status: "RELEASED",
-            coaUrl,
-            auditor: "",
-          });
+        const ccp = await client.query(
+          `SELECT DISTINCT ON (ccp_code) ccp_code, status
+             FROM public.ccp_checks
+            WHERE tenant_id = $1 AND batch_id = $2
+            ORDER BY ccp_code, checked_at DESC`,
+          [tenantId, batch.id]
+        );
+        if (ccp.rows.length === 0) blockers.push("no CCP checks are recorded for this batch");
+        for (const c of ccp.rows) {
+          if (String(c.status).toUpperCase() !== "PASS") blockers.push(`CCP ${c.ccp_code} latest result is ${c.status}`);
         }
-      } catch (err: any) {
-        console.warn("Insert batchHistory error:", err.message);
-      }
-
-      // Also update qa_release_queue in DB
-      try {
-        await db
-          .update(qaReleaseQueue)
-          .set({ status: "RELEASED", updatedAt: new Date() })
-          .where(
-            or(
-              eq(qaReleaseQueue.batchNumber, batch.batchNumber),
-              eq(qaReleaseQueue.requestId, input.batchId)
-            )
-          );
-      } catch (err: any) {
-        console.warn("Update qaReleaseQueue error:", err.message);
-      }
-
-      // Insert into qa_approved_releases in DB
-      try {
-        const releaseCode = release?.id && typeof release.id === "string" && release.id.startsWith("REL-") 
-          ? release.id 
-          : `REL-${batch.batchNumber.replace(/\D/g, "") || Math.floor(200 + Math.random() * 800)}`;
-
-        await db.insert(qaApprovedReleases).values({
-          tenantId: isValidUuid(tenantId) ? tenantId : null,
-          plantId: isValidUuid(plantId) ? plantId : null,
-          releaseCode,
-          batchId: batch.batchNumber,
-          recipe: (batch as any).sku?.name || (batch as any).recipeName || (batch as any).productName || "Finished Goods SKU",
-          pallets: "Standard Lot",
-          approvedBy: "",
-          releaseDate: new Date().toISOString().split("T")[0],
-          status: "APPROVED",
-          coaUrl,
-        });
-      } catch (err: any) {
-        console.warn("Insert qaApprovedReleases error:", err.message);
-      }
-
-      // Auto-insert released batch into finished_goods table for Warehouse
-      try {
-        const [existingFg] = await db
-          .select()
-          .from(finishedGoods)
-          .where(eq(finishedGoods.batchNumber, batch.batchNumber))
-          .limit(1);
-
-        if (!existingFg) {
-          const qty = batch?.actualVolume ? `${Number(batch.actualVolume).toLocaleString()} Bottles` : "13,350 Bottles";
-          const todayStr = new Date().toISOString().split("T")[0];
-          const expiryStr = new Date(Date.now() + 180 * 24 * 3600 * 1000).toISOString().split("T")[0];
-
-          await (db.insert(finishedGoods) as any).values({
-            tenantId: isValidUuid(tenantId) ? tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262",
-            plantId: isValidUuid(plantId) ? plantId : "6869789b-32d4-4911-bf29-74a9e338f14a",
-            sku: (batch as any).sku?.skuCode || "SKU-004",
-            productName: (batch as any).sku?.name || (batch as any).recipeName || "SD HD",
-            finishedLot: `LOT-FG-${batch.batchNumber.replace(/\D/g, "") || "2026"}`,
-            batchNumber: batch.batchNumber,
-            quantity: qty,
-            storageLocation: "Zone A - Outbound Bay 12",
-            productionDate: todayStr,
-            expiryDate: expiryStr,
-            qaStatus: "QA Released",
-            palletSerial: `PLT-${batch.batchNumber.replace(/\D/g, "") || "8812"}`,
-            shipmentStatus: "Ready to Ship",
-            destination: "Customer Distribution Center (Outbound)",
-            tempCheck: "Ambient Controlled",
-            notes: "QA Electronically Released via 21 CFR Part 11 Digital Signature",
-          });
+        const fails = await client.query(
+          `SELECT count(*)::int AS n FROM public.ccp_checks WHERE tenant_id = $1 AND batch_id = $2 AND UPPER(status) = 'FAIL'`,
+          [tenantId, batch.id]
+        );
+        if (Number(fails.rows[0]?.n || 0) > 0 && !String(input.comments || "").trim()) {
+          blockers.push("this batch had CCP deviations — document the corrective-action review in the release comments");
         }
-      } catch (err: any) {
-        console.warn("Insert finishedGoods error:", err.message);
+        const holds = await client.query(
+          `SELECT hold_id FROM public.quality_holds
+            WHERE tenant_id = $1 AND (batch_id = $2 OR batch = $3 OR lot_number = $3)
+              AND UPPER(status) NOT IN ('RELEASED', 'DESTROYED', 'CLOSED')`,
+          [tenantId, batch.id, batch.batch_number]
+        );
+        if (holds.rows.length) blockers.push(`active quality hold(s): ${holds.rows.map((h: any) => h.hold_id || "HOLD").join(", ")}`);
+        const qty = Number(batch.actual_volume || 0);
+        if (!(qty > 0)) blockers.push("batch has no recorded output quantity");
+        if (blockers.length) throw new BusinessRuleError(`QA release blocked: ${blockers.join("; ")}.`);
       }
+
+      await client.query("BEGIN");
+      const batchPlant = batch.plant_id || plantId;
+      let release: any = null;
+
+      if (disposition === "RELEASED" || disposition === "REJECTED") {
+        const rel = await client.query(
+          `INSERT INTO public.qa_releases (tenant_id, plant_id, batch_id, disposition, disposition_by, digital_signature_pin_used, certificate_of_analysis_url, comments)
+           VALUES ($1, $2, $3, $4, $5, true, NULL, $6)
+           RETURNING *`,
+          [tenantId, batchPlant, batch.id, disposition, userId, input.comments || null]
+        );
+        release = rel.rows[0];
+      } else {
+        // QUARANTINED / REWORK: not final — place the batch on an active QA hold.
+        const hold = await client.query(
+          `INSERT INTO public.quality_holds (tenant_id, plant_id, hold_id, batch, lot_number, batch_id, reason, severity, status, hold_by, held_by_name, notes, date)
+           VALUES ($1, $2, $3, $4, $4, $5, $6, 'HIGH', 'ACTIVE_HOLD', $7, NULL, $8, $9)
+           RETURNING *`,
+          [tenantId, batchPlant, `HLD-QA-${randomUUID().slice(0, 8).toUpperCase()}`, batch.batch_number, batch.id,
+           `QA disposition ${disposition}`, userId, input.comments || null, new Date().toISOString().slice(0, 10)]
+        );
+        release = { disposition, hold: hold.rows[0] };
+      }
+
+      const nextBatchStatus = disposition === "RELEASED" ? "RELEASED" : disposition === "REJECTED" ? "REJECTED" : "ON_HOLD";
+      await client.query(
+        `UPDATE public.batches SET status = $1, updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+        [nextBatchStatus, batch.id, tenantId]
+      );
+      await client.query(
+        `UPDATE public.qa_release_queue SET status = $1, updated_at = NOW() WHERE tenant_id = $2 AND batch_number = $3`,
+        [nextBatchStatus, tenantId, batch.batch_number]
+      );
+
+      if (disposition === "RELEASED") {
+        // 4. Finished goods are created from the actual batch output — no invented quantities, SKUs or locations.
+        const qty = Number(batch.actual_volume);
+        const uom = batch.uom || "KG";
+        const today = new Date();
+        const expiry = Number(batch.shelf_life_days) > 0
+          ? new Date(today.getTime() + Number(batch.shelf_life_days) * 86400000).toISOString().slice(0, 10)
+          : null;
+        const fgLot = `FG-${batch.batch_number}`;
+        const lotRes = await client.query(
+          `INSERT INTO public.inventory_lots (tenant_id, plant_id, sku_id, lot_number, lot_type, initial_quantity, current_quantity, reserved_quantity, uom, mfg_date, expiry_date, status)
+           VALUES ($1, $2, $3, $4, 'FINISHED_GOOD', $5, $5, 0, $6, NOW(), $7, 'RELEASED')
+           RETURNING id`,
+          [tenantId, batchPlant, batch.sku_id, fgLot, qty, uom, expiry]
+        );
+        await client.query(
+          `INSERT INTO public.inventory_transactions (tenant_id, plant_id, lot_id, sku_id, type, quantity, uom, reference_type, reference_id, notes, performed_by)
+           VALUES ($1, $2, $3, $4, 'RECEIPT', $5, $6, 'QA_RELEASE', $7, $8, $9)`,
+          [tenantId, batchPlant, lotRes.rows[0].id, batch.sku_id, qty, uom, `QAREL:${batch.batch_number}`,
+           `Finished goods from QA-released batch ${batch.batch_number}`, userId]
+        );
+        await client.query(
+          `INSERT INTO public.finished_goods (tenant_id, plant_id, sku, product_name, finished_lot, batch_number, quantity, storage_location,
+                                              production_date, expiry_date, qa_status, shipment_status, notes)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'Awaiting put-away', $8, $9, 'QA Released', 'Ready to Ship', $10)`,
+          [tenantId, batchPlant, batch.sku_code, batch.sku_name, fgLot, batch.batch_number, `${qty} ${uom}`,
+           today.toISOString().slice(0, 10), expiry, `QA released by e-signature (${new Date().toISOString()})`]
+        );
+
+        // 5. Order: produced quantity = released output; complete once no batch is still open.
+        await client.query(
+          `UPDATE public.production_orders po
+              SET produced_quantity = COALESCE((SELECT SUM(actual_volume) FROM public.batches
+                                                 WHERE production_order_id = po.id AND UPPER(status) = 'RELEASED'), 0),
+                  status = CASE WHEN NOT EXISTS (
+                             SELECT 1 FROM public.batches
+                              WHERE production_order_id = po.id AND UPPER(status) NOT IN ('RELEASED', 'REJECTED'))
+                           THEN 'RELEASED_TO_WAREHOUSE' ELSE po.status END,
+                  actual_end = CASE WHEN actual_end IS NULL THEN NOW() ELSE actual_end END,
+                  updated_at = NOW()
+            WHERE po.id = $1 AND po.tenant_id = $2`,
+          [batch.production_order_id, tenantId]
+        );
+      }
+
+      await client.query("COMMIT");
+      committed = true;
+
+      await logAuditTrail({
+        tenantId,
+        plantId: batchPlant,
+        userId,
+        action: "QA_BATCH_RELEASE",
+        entityType: "Batch",
+        entityId: batch.batch_number,
+        newValues: { disposition, comments: input.comments || null, signedWithPin: true },
+        ipAddress,
+      });
+      await this.appendQaAudit(tenantId, batchPlant, {
+        userName: userId,
+        actionText: `QA disposition ${disposition} for batch ${batch.batch_number} (e-signed)`,
+        entityType: "RELEASE",
+        entityId: batch.batch_number,
+      });
+      await this.pushQaAlert(tenantId, batchPlant, {
+        title: `QA ${disposition} — ${batch.batch_number}`,
+        msg: `Batch ${batch.batch_number} disposition: ${disposition}.${disposition === "RELEASED" ? " Finished goods are available for dispatch." : ""}`,
+        path: disposition === "RELEASED" ? "/quality/release/approved" : "/quality/release/blocked",
+        severity: disposition === "RELEASED" ? "INFO" : "CRITICAL",
+        targetRole: "WAREHOUSE",
+        linkUrl: disposition === "RELEASED" ? "/warehouse/inventory/finished-goods" : "/quality/release/blocked",
+      });
+
+      return { ...release, batchNumber: batch.batch_number, batchStatus: nextBatchStatus, disposition };
+    } catch (err) {
+      if (!committed) await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
     }
-
-    await logAuditTrail({
-      tenantId,
-      plantId,
-      userId,
-      action: "QA_BATCH_RELEASE",
-      entityType: "Batch",
-      entityId: batch.batchNumber,
-      newValues: { disposition: input.disposition, coaUrl },
-      ipAddress,
-    });
-
-    await this.appendQaAudit(tenantId, plantId, {
-      userName: userId || "QA Officer",
-      actionText: `QA Batch Release ${input.disposition || "RELEASED"} for Batch ${batch.batchNumber}`,
-      entityType: "RELEASE",
-      entityId: batch.batchNumber,
-    });
-
-    await this.pushQaAlert(tenantId, plantId, {
-      title: `QA Release ${input.disposition} — ${batch.batchNumber}`,
-      msg: `Batch ${batch.batchNumber} disposition: ${input.disposition}. ${input.disposition === "RELEASED" ? "Finished goods ready for pick & dispatch." : "Review QA hold/disposition details."}`,
-      path: input.disposition === "RELEASED" ? "/quality/release/approved" : "/quality/release/blocked",
-      severity: input.disposition === "RELEASED" ? "INFO" : "CRITICAL",
-      targetRole: "WAREHOUSE",
-      linkUrl: input.disposition === "RELEASED" ? "/warehouse/inventory/finished-goods" : "/quality/release/blocked",
-    });
-
-    return release;
   }
 
   async listQualityHolds(tenantId: string) {
@@ -1000,10 +982,14 @@ export class QualityService {
   }
 
   async createQualityHold(tenantId: string, plantId: string, input: CreateQualityHoldInput, userId: string) {
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required.");
     let resolvedBatchId: string | null = null;
     if (input.batchId) {
       if (isValidUuid(input.batchId)) {
-        resolvedBatchId = input.batchId;
+        const [ownBatch] = await db.select({ id: batches.id }).from(batches)
+          .where(and(eq(batches.tenantId, tenantId), eq(batches.id, input.batchId))).limit(1);
+        if (!ownBatch) throw new NotFoundError("Batch", "Batch was not found for this company.");
+        resolvedBatchId = ownBatch.id;
       } else {
         const [foundBatch] = await db
           .select()
@@ -1019,7 +1005,7 @@ export class QualityService {
       resolvedHoldBy = null;
     }
 
-    const holdId = (input as any).holdId || `BLK-${Math.floor(100 + Math.random() * 900)}`;
+    const holdId = (input as any).holdId || `BLK-${randomUUID().slice(0, 8).toUpperCase()}`;
 
     // Update qa_release_queue status in DB if this batch was pending release
     if (input.batchId) {
@@ -1028,9 +1014,10 @@ export class QualityService {
           .update(qaReleaseQueue)
           .set({ status: "BLOCKED", updatedAt: new Date() })
           .where(
-            or(
+            and(eq(qaReleaseQueue.tenantId, tenantId), or(
               eq(qaReleaseQueue.batchNumber, input.batchId),
               eq(qaReleaseQueue.requestId, input.batchId)
+            )
             )
           );
       } catch (err: any) {
@@ -1492,22 +1479,23 @@ export class QualityService {
   }
 
   async releaseQualityHold(tenantId: string, plantId: string, input: any, userId: string) {
-    const holdIdentifier = input.holdId || input.id;
-
-    let releasedHold: any = null;
-    if (isValidUuid(holdIdentifier)) {
-      const [u] = await db.update(qualityHolds)
-        .set({ status: "RELEASED", releasedAt: new Date(), updatedAt: new Date() })
-        .where(eq(qualityHolds.id, holdIdentifier))
-        .returning();
-      releasedHold = u;
-    } else {
-      const [u] = await db.update(qualityHolds)
-        .set({ status: "RELEASED", releasedAt: new Date(), updatedAt: new Date() })
-        .where(eq(qualityHolds.holdId, holdIdentifier))
-        .returning();
-      releasedHold = u;
+    if (!isValidUuid(tenantId)) throw new ValidationError("Organization context is required.");
+    const holdIdentifier = String(input.holdId || input.id || "").trim();
+    if (!holdIdentifier) throw new ValidationError("Hold ID is required.");
+    if (!String(input.reason || input.comments || input.notes || "").trim()) {
+      throw new ValidationError("A release justification is required to lift a quality hold.");
     }
+
+    // Company-scoped: a hold can only be released by its own company (was a global update by id/hold code).
+    const [releasedHold] = await db.update(qualityHolds)
+      .set({ status: "RELEASED", releasedAt: new Date(), updatedAt: new Date(), notes: String(input.reason || input.comments || input.notes) })
+      .where(and(
+        eq(qualityHolds.tenantId, tenantId),
+        isValidUuid(holdIdentifier) ? eq(qualityHolds.id, holdIdentifier) : eq(qualityHolds.holdId, holdIdentifier),
+        sql`UPPER(${qualityHolds.status}) NOT IN ('RELEASED', 'DESTROYED', 'CLOSED')`
+      ))
+      .returning();
+    if (!releasedHold) throw new NotFoundError("Quality Hold", `Active hold "${holdIdentifier}" was not found for this company.`);
 
     if (releasedHold) {
       await this.syncWarehouseHoldStatus(tenantId, plantId, {
@@ -2600,35 +2588,56 @@ export class QualityService {
   }
 
   async createQualitySpec(tenantId: string, plantId: string, input: any, userId: string) {
+    const spec = await this.insertStrictQualitySpec(tenantId, input);
+    const refreshed = await this.listQualitySpecs(tenantId);
+    return {
+      success: true,
+      spec,
+      data: refreshed,
+      message: `Quality specification ${spec.parameter_name} created for ${spec.sku_code}`
+    };
+  }
+
+  /** Strict spec creation: company SKU, explicit limits, no invented 0/0 limits. Shared with Master Data. */
+  async insertStrictQualitySpec(tenantId: string | undefined, input: any) {
+    if (!tenantId || !/^[0-9a-f-]{36}$/i.test(tenantId)) throw new ValidationError("Organization context is required.");
+    const skuRef = String(input.skuId || input.sku || input.skuCode || "").trim();
+    if (!skuRef) throw new ValidationError("Product (SKU) is required for a quality specification.");
+    const parameter = String(input.parameter || input.parameterName || input.specificationTitle || "").trim();
+    if (!parameter) throw new ValidationError("Specification parameter is required.");
+    const num = (v: any) => (v === null || v === undefined || String(v).trim() === "" || Number.isNaN(Number(v)) ? null : Number(v));
+    const target = num(input.target ?? input.targetValue);
+    const min = num(input.min ?? input.minTolerance);
+    const max = num(input.max ?? input.maxTolerance);
+    if (target === null && min === null && max === null) {
+      throw new ValidationError("At least one limit (target, min or max) is required. Specifications without limits cannot evaluate checks.");
+    }
+    if (min !== null && max !== null && min > max) throw new ValidationError("Minimum limit cannot be greater than maximum limit.");
+    const isCcp = Boolean(input.isCCP === true || String(input.ccp || "").toLowerCase().startsWith("yes") || String(input.criticality || "").toLowerCase().includes("ccp"));
     const client = await pool.connect();
     try {
-      const isCcp = input.ccp && input.ccp.startsWith("Yes");
-      const res = await client.query(`
-        INSERT INTO public.quality_specs (
-          tenant_id, parameter, range, sku, ccp, uom, min, max, is_ccp, status, criticality, approval_status
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, 'ACTIVE', $10, 'APPROVED'
-        ) RETURNING id, parameter, range, sku, ccp, uom, min, max;
-      `, [
-        tenantId,
-        input.parameter,
-        input.range,
-        input.sku || "All Bottling Lines",
-        input.ccp || "No",
-        input.uom || "Unit",
-        input.min ? String(input.min) : "0",
-        input.max ? String(input.max) : "0",
-        Boolean(isCcp),
-        isCcp ? "CRITICAL" : "STANDARD"
-      ]);
-
-      const refreshed = await this.listQualitySpecs(tenantId);
-      return {
-        success: true,
-        spec: res.rows[0],
-        data: refreshed,
-        message: `Quality specification ${input.parameter} created successfully in database`
-      };
+      const skuRes = await client.query(
+        `SELECT id, sku_code, name FROM public.skus WHERE tenant_id = $1 AND (id::text = $2 OR LOWER(sku_code) = LOWER($2)) LIMIT 1`,
+        [tenantId, skuRef]
+      );
+      const sku = skuRes.rows[0];
+      if (!sku) throw new ValidationError(`SKU "${skuRef}" was not found for this company.`);
+      const specCode = String(input.specId || input.code || input.ccpCode || `SPEC-${sku.sku_code}-${parameter}`).trim().toUpperCase().replace(/\s+/g, "-").slice(0, 100);
+      const dup = await client.query(`SELECT 1 FROM public.quality_specs WHERE tenant_id = $1 AND sku_id = $2 AND LOWER(spec_id) = LOWER($3) LIMIT 1`, [tenantId, sku.id, specCode]);
+      if (dup.rows.length) throw new ValidationError(`Specification ${specCode} already exists for ${sku.sku_code}.`);
+      const range = min !== null && max !== null ? `${min} - ${max}` : (min !== null ? `>= ${min}` : (max !== null ? `<= ${max}` : `= ${target}`));
+      const res = await client.query(
+        `INSERT INTO public.quality_specs (
+           tenant_id, sku_id, sku_code, sku_name, sku, spec_id, parameter_name, parameter, specification_title,
+           target_value, min_tolerance, max_tolerance, target, min, max, range, uom, is_ccp, ccp, criticality,
+           test_method, status, approval_status, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$16,$5,$6,$17,$18,$7,$8,$9,$19,$20,$21,$10,$11,$12,$13,$14,$15,'ACTIVE','APPROVED',NOW(),NOW())
+         RETURNING *`,
+        [tenantId, sku.id, sku.sku_code, sku.name, specCode, parameter, target, min, max, range, String(input.uom || "").trim() || null,
+         isCcp, isCcp ? "Yes (CCP)" : "No", isCcp ? "CRITICAL" : "STANDARD", input.testMethod || null,
+         sku.sku_code, parameter, parameter, target === null ? null : String(target), min === null ? null : String(min), max === null ? null : String(max)]
+      );
+      return res.rows[0];
     } finally {
       client.release();
     }
@@ -4460,11 +4469,14 @@ export class QualityService {
   }
 
   async deleteQualityHold(tenantId: string, id: string) {
-    if (isValidUuid(id)) {
-      await db.delete(qualityHolds).where(eq(qualityHolds.id, id));
-    } else {
-      await db.delete(qualityHolds).where(or(eq(qualityHolds.holdId, id), eq(qualityHolds.id, id as any)));
-    }
+    const cleanId = String(id || "").trim();
+    const idCondition = isValidUuid(cleanId)
+      ? eq(qualityHolds.id, cleanId)
+      : eq(qualityHolds.holdId, cleanId);
+    const whereClause = isValidUuid(tenantId)
+      ? and(eq(qualityHolds.tenantId, tenantId), idCondition)
+      : idCondition;
+    await db.delete(qualityHolds).where(whereClause);
     return { success: true, message: `Quality hold ${id} deleted successfully` };
   }
 

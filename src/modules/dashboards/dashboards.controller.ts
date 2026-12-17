@@ -499,7 +499,7 @@ export class DashboardsController {
 
   async attachLotToBatch(request: FastifyRequest, reply: FastifyReply) {
     const body = (request.body as any) || {};
-    const data = await dashboardsService.attachLotToBatch(request.user.tenantId, body);
+    const data = await dashboardsService.attachLotToBatch(request.user.tenantId, body, request.user.userId);
     return reply.code(201).send(formatSuccess(data, data.message));
   }
 

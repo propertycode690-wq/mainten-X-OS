@@ -1709,18 +1709,12 @@ export class MasterAdminService {
     return results;
   }
 
-  async deleteAuditLog(id: string, actor?: ActorContext) {
-    const [log] = await db.select().from(auditLogs).where(eq(auditLogs.id, id)).limit(1);
-    if (!log) throw new NotFoundError("Audit log record not found");
-
-    await db.delete(auditLogs).where(eq(auditLogs.id, id));
-
-    return { success: true, message: `Audit log ${id} deleted successfully` };
+  async deleteAuditLog(_id: string, _actor?: ActorContext) {
+    throw new ForbiddenError("Audit logs are immutable 21 CFR Part 11 records and cannot be deleted.");
   }
 
   async clearAllAuditLogs() {
-    await db.delete(auditLogs);
-    return { success: true, message: "All audit logs cleared successfully" };
+    throw new ForbiddenError("Audit logs are immutable 21 CFR Part 11 records and cannot be cleared.");
   }
 
   // =========================================================================

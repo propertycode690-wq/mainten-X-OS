@@ -20,5 +20,5 @@
     }
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "drizzle", "tests"]
+  "exclude": ["node_modules", "dist", "drizzle", "tests", "src/scripts", "src/test_*.ts"]
 }

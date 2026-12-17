@@ -31,7 +31,7 @@ export class AdminController {
     const newUser = await adminService.provisionUser(user?.tenantId, {
       ...input,
       _actorRole: user?.role,
-      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin"),
     } as any);
     return reply.status(201).send(newUser);
   }
@@ -147,7 +147,7 @@ export class AdminController {
   // Roles & Permissions
   async getRoles(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user;
-    const isMasterAdmin = Boolean(user?.isMasterAdmin || user?.role === "master_admin");
+    const isMasterAdmin = Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin");
     const roles = await adminService.getRoles(user?.tenantId, isMasterAdmin);
     return reply.status(200).send(roles);
   }
@@ -158,7 +158,7 @@ export class AdminController {
     const newRole = await adminService.createRole(user?.tenantId, {
       ...input,
       _actorRole: user?.role,
-      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin"),
     } as any);
     return reply.status(201).send(newRole);
   }
@@ -170,7 +170,7 @@ export class AdminController {
     const updated = await adminService.updateRole(user?.tenantId, id, {
       ...input,
       _actorRole: user?.role,
-      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+      _actorIsMasterAdmin: Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin"),
     } as any);
     return reply.status(200).send(updated);
   }
@@ -180,28 +180,31 @@ export class AdminController {
     const { id } = request.params as { id: string };
     const result = await adminService.deleteRole(user?.tenantId, id, {
       actorRole: user?.role,
-      actorIsMasterAdmin: Boolean(user?.isMasterAdmin),
+      actorIsMasterAdmin: Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin"),
     });
     return reply.status(200).send(result);
   }
 
   async getPermissionMatrix(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user;
-    const isMasterAdmin = Boolean(user?.isMasterAdmin || user?.role === "master_admin");
+    const isMasterAdmin = Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin");
     const matrix = await adminService.getPermissionMatrix(user?.tenantId, isMasterAdmin);
     return reply.status(200).send(matrix);
   }
 
   async updatePermissionMatrix(request: FastifyRequest, reply: FastifyReply) {
     const user = (request as any).user;
+    const isMasterAdmin = Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin");
     const body = request.body as any;
-    const result = await adminService.updatePermissionMatrix(user?.tenantId, body);
+    const result = await adminService.updatePermissionMatrix(user?.tenantId, body, isMasterAdmin);
     return reply.status(200).send(result);
   }
 
   async testPermissionAccess(request: FastifyRequest, reply: FastifyReply) {
+    const user = (request as any).user;
+    const isMasterAdmin = Boolean(user?.isMasterAdmin || String(user?.role || "").toLowerCase() === "master_admin");
     const body = request.body as any;
-    const result = await adminService.testPermissionAccess(body);
+    const result = await adminService.testPermissionAccess(body, user?.tenantId, isMasterAdmin);
     return reply.status(200).send(result);
   }
 

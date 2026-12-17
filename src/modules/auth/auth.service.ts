@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import { db } from "../../config/database.js";
 import { users, roles, userRoles, tenants, plants, permissions, rolePermissions, subscriptions, tenantModules } from "../../db/schema/index.js";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import { UnauthorizedError, NotFoundError } from "../../shared/errors/AppError.js";
 import { normalizeRoleDisplayName } from "../../shared/utils/roleNormalizer.js";
 import { LoginInput } from "./auth.schema.js";
@@ -66,31 +66,62 @@ export class AuthService {
       }
     }
 
-    // Get user's roles
+    // Get user's roles (support tenant-owned, global, and shared built-in system roles)
     const userRoleRecords = await db.select().from(userRoles).where(eq(userRoles.userId, user.id));
     let primaryRole = "";
     let roleName = "Unassigned";
     let roleId: string | undefined = user.roleId || undefined;
     let rolePlantId: string | undefined = user.plantId || undefined;
 
-    if (userRoleRecords.length > 0) {
-      const [roleRecord] = await db.select().from(roles).where(and(
-        eq(roles.id, userRoleRecords[0].roleId),
-        or(eq(roles.tenantId, user.tenantId), isNull(roles.tenantId))
-      )).limit(1);
+    const candidateRoleIds = Array.from(
+      new Set([
+        ...userRoleRecords.map((ur) => ur.roleId),
+        ...(roleId ? [roleId] : []),
+      ].filter(Boolean))
+    );
+
+    if (candidateRoleIds.length > 0) {
+      const matchedRoles = await db
+        .select()
+        .from(roles)
+        .where(
+          and(
+            inArray(roles.id, candidateRoleIds),
+            or(eq(roles.tenantId, user.tenantId), isNull(roles.tenantId), eq(roles.isSystem, true))
+          )
+        );
+
+      const rolePriority = (r: (typeof matchedRoles)[number]) => {
+        if (r.tenantId === user.tenantId) return 3;
+        if (r.tenantId === null && r.isSystem) return 2;
+        if (r.isSystem) return 1;
+        return 0;
+      };
+
+      matchedRoles.sort((a, b) => rolePriority(b) - rolePriority(a));
+      let roleRecord = matchedRoles[0];
+
+      // Prefer tenant's own copy if a built-in system role was forked for this tenant
+      if (roleRecord && roleRecord.isSystem && roleRecord.tenantId !== user.tenantId) {
+        const [tenantOwnedRole] = await db
+          .select()
+          .from(roles)
+          .where(and(eq(roles.tenantId, user.tenantId), eq(roles.code, roleRecord.code)))
+          .limit(1);
+        if (tenantOwnedRole) {
+          roleRecord = tenantOwnedRole;
+        }
+      }
+
       if (roleRecord) {
         primaryRole = roleRecord.code;
         roleName = normalizeRoleDisplayName(roleRecord.code, roleRecord.name);
         roleId = roleRecord.id;
       }
-      if (!rolePlantId && userRoleRecords[0].plantId) {
-        rolePlantId = userRoleRecords[0].plantId;
-      }
-    } else if (roleId) {
-      const [roleRecord] = await db.select().from(roles).where(eq(roles.id, roleId)).limit(1);
-      if (roleRecord) {
-        primaryRole = roleRecord.code;
-        roleName = normalizeRoleDisplayName(roleRecord.code, roleRecord.name);
+
+      const matchingUserRole = userRoleRecords.find((ur) => ur.roleId === roleRecord?.id) || userRoleRecords[0];
+      if (!rolePlantId && matchingUserRole?.plantId) {
+        rolePlantId = matchingUserRole.plantId;
       }
     }
 
@@ -102,6 +133,13 @@ export class AuthService {
     if (!primaryRole) {
       throw new UnauthorizedError("This account has no assigned role. Contact your organization administrator.", "ROLE_NOT_ASSIGNED");
     }
+
+    // Record login timestamp in PostgreSQL
+    await db
+      .update(users)
+      .set({ lastLoginAt: new Date(), updatedAt: new Date() })
+      .where(eq(users.id, user.id))
+      .catch(() => {});
 
     // Query active permissions for role from PostgreSQL
     let userPermissions: string[] = [];
@@ -126,7 +164,7 @@ export class AuthService {
           .innerJoin(roles, eq(rolePermissions.roleId, roles.id))
           .where(and(
             roleId ? eq(roles.id, roleId) : eq(roles.code, primaryRole),
-            or(eq(roles.tenantId, user.tenantId), isNull(roles.tenantId))
+            or(eq(roles.tenantId, user.tenantId), isNull(roles.tenantId), eq(roles.isSystem, true))
           ));
 
         userPermissions = permsQuery.map((p) => p.code);
@@ -188,9 +226,13 @@ export class AuthService {
         intelligence: allowed.includes("intelligence"),
       };
 
-      const explicitMods = await db.select().from(tenantModules).where(eq(tenantModules.tenantId, tenant.id));
-      for (const m of explicitMods) {
-        tenantModulesMap[m.moduleKey] = m.isEnabled;
+      try {
+        const explicitMods = await db.select().from(tenantModules).where(eq(tenantModules.tenantId, tenant.id));
+        for (const m of explicitMods) {
+          tenantModulesMap[m.moduleKey] = m.isEnabled;
+        }
+      } catch (e: any) {
+        console.warn("Could not fetch tenantModules during login:", e.message);
       }
     }
 
@@ -233,6 +275,22 @@ export class AuthService {
         modules: tenantModulesMap,
       } : null,
     };
+  }
+
+  /**
+   * Lets the signed-in user set (or change) their own 21 CFR Part 11 e-signature PIN.
+   * Provisioning stores a random PIN nobody knows, so without this no user could ever sign.
+   */
+  async setDigitalSignaturePin(userId: string, tenantId: string, currentPassword: string, pin: string): Promise<void> {
+    if (!/^\d{4,8}$/.test(String(pin || ""))) {
+      throw new UnauthorizedError("Signature PIN must be 4 to 8 digits.", "INVALID_PIN_FORMAT");
+    }
+    const [user] = await db.select().from(users).where(and(eq(users.id, userId), eq(users.tenantId, tenantId))).limit(1);
+    if (!user) throw new NotFoundError("User");
+    const passwordOk = user.passwordHash ? await bcrypt.compare(String(currentPassword || ""), user.passwordHash) : false;
+    if (!passwordOk) throw new UnauthorizedError("Current password is incorrect.", "INVALID_PASSWORD");
+    const pinHash = await bcrypt.hash(String(pin), 10);
+    await db.update(users).set({ digitalSignaturePinHash: pinHash, updatedAt: new Date() }).where(eq(users.id, userId));
   }
 
   async verifyDigitalSignaturePin(userId: string, pin: string): Promise<boolean> {

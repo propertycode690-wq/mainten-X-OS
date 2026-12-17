@@ -42,7 +42,7 @@ export function authorize(requiredPermission: string | string[]) {
       .innerJoin(roles, eq(rolePermissions.roleId, roles.id))
       .where(and(
         eq(roles.id, roleId),
-        or(eq(roles.tenantId, user.tenantId), isNull(roles.tenantId))
+        or(eq(roles.tenantId, user.tenantId), isNull(roles.tenantId), eq(roles.isSystem, true))
       ));
 
     const activeCodes = new Set(

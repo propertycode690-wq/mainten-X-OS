@@ -1,3 +1,4 @@
+import { requireTenantId } from "../../shared/utils/tenantContext.js";
 import { FastifyReply, FastifyRequest } from "fastify";
 import { billingService } from "./billing.service.js";
 import { formatSuccess } from "../../shared/utils/responseFormatter.js";
@@ -14,7 +15,7 @@ export class BillingController {
     const input = createOrderSchema.parse(request.body);
     const planId = input.planId;
     const currency = input.currency || "INR";
-    const tenantId = (request.user as any)?.tenantId || "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId((request.user as any)?.tenantId);
 
     const order = await billingService.createOrder({ planId, tenantId, currency });
     return reply.send(formatSuccess(order, "Razorpay payment order created successfully"));
@@ -22,7 +23,7 @@ export class BillingController {
 
   async verifyPayment(request: FastifyRequest, reply: FastifyReply) {
     const input = verifyPaymentSchema.parse(request.body);
-    const tenantId = (request.user as any)?.tenantId || "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId((request.user as any)?.tenantId);
 
     const result = await billingService.verifyPayment({
       tenantId,
@@ -57,7 +58,7 @@ export class BillingController {
   }
 
   async getSubscription(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = (request.user as any)?.tenantId || "aa3183d2-709b-42a8-add1-b2e4b2d873b0";
+    const tenantId = requireTenantId((request.user as any)?.tenantId);
     const subscription = await billingService.getSubscription(tenantId);
     return reply.send(formatSuccess(subscription));
   }

@@ -3,7 +3,7 @@ import { warehouseService } from "./warehouse.service.js";
 import { createLotSchema, createTransactionSchema } from "./warehouse.schema.js";
 import { formatSuccess } from "../../shared/utils/responseFormatter.js";
 
-import { resolvePlantId, isValidUuid } from "../../shared/utils/tenantContext.js";
+import { resolvePlantId, isValidUuid, requireTenantId } from "../../shared/utils/tenantContext.js";
 
 export class WarehouseController {
   async getLots(request: FastifyRequest, reply: FastifyReply) {
@@ -54,7 +54,7 @@ export class WarehouseController {
   }
 
   async getDashboardStats(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = isValidUuid((request.user as any)?.tenantId) ? (request.user as any)?.tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request.user as any)?.tenantId);
     const data = await warehouseService.getDashboardStats(tenantId, request.user?.plantId);
     return reply.send(formatSuccess(data));
   }
@@ -75,7 +75,7 @@ export class WarehouseController {
   }
 
   async quickReceive(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = isValidUuid((request.user as any)?.tenantId) ? (request.user as any)?.tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request.user as any)?.tenantId);
     const data = await warehouseService.quickReceive(tenantId, request.user?.plantId || "default-plant", request.body || {});
     return reply.send(formatSuccess(data, data.message));
   }
@@ -208,8 +208,8 @@ export class WarehouseController {
   }
 
   async inspectAndAccept(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.inspectAndAccept(request.user.tenantId, request.body || {});
-    return reply.send(formatSuccess(data, `Shipment inspected & accepted into put-away backlog`));
+    const data = await warehouseService.inspectAndAccept(request.user.tenantId, request.body || {}, { role: request.user.role, userId: request.user.userId, name: request.user.email });
+    return reply.send(formatSuccess(data, data.message));
   }
 
   async completePutAway(request: FastifyRequest, reply: FastifyReply) {
@@ -327,7 +327,7 @@ export class WarehouseController {
   }
 
   async recordOpsCycleCount(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.recordOpsCycleCount(request.user.tenantId, request.body || {}, (request.user as any)?.id);
+    const data = await warehouseService.recordOpsCycleCount(request.user.tenantId, request.body || {}, request.user.userId);
     return reply.status(201).send(formatSuccess(data, data.message));
   }
 
@@ -337,7 +337,7 @@ export class WarehouseController {
   }
 
   async recordOpsAdjustment(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.recordOpsAdjustment(request.user.tenantId, request.body || {}, (request.user as any)?.id);
+    const data = await warehouseService.recordOpsAdjustment(request.user.tenantId, request.body || {}, request.user.userId);
     return reply.status(201).send(formatSuccess(data, data.message));
   }
 
@@ -370,8 +370,8 @@ export class WarehouseController {
   }
 
   async simulateRecall(request: FastifyRequest, reply: FastifyReply) {
-    const userId = (request.user as any)?.userId || (request.user as any)?.id;
-    const data = await warehouseService.simulateRecall(request.user.tenantId, request.body || {}, userId);
+    const userId = request.user.userId;
+    const data = await warehouseService.simulateRecall(request.user.tenantId, request.body || {}, userId, request.user.role);
     return reply.send(formatSuccess(data, data.message));
   }
 
@@ -476,13 +476,13 @@ export class WarehouseController {
   }
 
   async executeShipmentPick(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
-    const userId = (request.user as any)?.id;
+    const userId = request.user.userId;
     const data = await warehouseService.executeShipmentPick(request.user.tenantId, (request.body as any) || {}, userId);
     return reply.send(formatSuccess(data, data.message || "Pick execution confirmed successfully"));
   }
 
   async executeShipmentPack(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
-    const userId = (request.user as any)?.id;
+    const userId = request.user.userId;
     const data = await warehouseService.executeShipmentPack(request.user.tenantId, (request.body as any) || {}, userId);
     return reply.send(formatSuccess(data, data.message || "Pack execution confirmed successfully"));
   }
@@ -503,7 +503,7 @@ export class WarehouseController {
   }
 
   async allocateLots(request: FastifyRequest<{ Body: any }>, reply: FastifyReply) {
-    const userId = (request.user as any)?.id;
+    const userId = request.user.userId;
     const data = await warehouseService.allocateLotsForOutbound(request.user.tenantId, (request.body as any) || {}, userId);
     return reply.status(201).send(formatSuccess(data, data.message || "Finished Goods lots allocated successfully"));
   }
@@ -530,7 +530,7 @@ export class WarehouseController {
   }
 
   async confirmPickingExecution(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.confirmPickingExecution(request.user.tenantId, request.body || {}, (request.user as any)?.id);
+    const data = await warehouseService.confirmPickingExecution(request.user.tenantId, request.body || {}, request.user.userId);
     return reply.send(formatSuccess(data, data.message));
   }
 
@@ -547,7 +547,7 @@ export class WarehouseController {
   async loadPalletContainer(request: FastifyRequest<{ Params?: { id?: string }; Body?: any }>, reply: FastifyReply) {
     const id = request.params?.id || (request.body as any)?.id || "";
     const body = { ...(request.body || {}), id: id || (request.body as any)?.id };
-    const data = await warehouseService.loadPalletContainer(request.user.tenantId, body, (request.user as any)?.id);
+    const data = await warehouseService.loadPalletContainer(request.user.tenantId, body, request.user.userId);
     return reply.send(formatSuccess(data, data.message));
   }
 
@@ -577,7 +577,7 @@ export class WarehouseController {
   }
 
   async generateWarehouseReport(request: FastifyRequest, reply: FastifyReply) {
-    const data = await warehouseService.generateWarehouseReport(request.user.tenantId, request.body || {}, (request.user as any)?.id);
+    const data = await warehouseService.generateWarehouseReport(request.user.tenantId, request.body || {}, request.user.userId);
     return reply.status(201).send(formatSuccess(data, data.message));
   }
 
@@ -617,7 +617,7 @@ export class WarehouseController {
   // ==========================================
 
   async getWarehouseProfile(request: FastifyRequest, reply: FastifyReply) {
-    const userId = (request.user as any)?.userId || (request.user as any)?.id;
+    const userId = request.user.userId;
     const data = await warehouseService.getWarehouseProfile(request.user.tenantId, userId);
     return reply.send(formatSuccess(data));
   }
@@ -637,7 +637,7 @@ export class WarehouseController {
     const data = await warehouseService.issueRawMaterialToProcessing(
       request.user.tenantId,
       request.user.plantId,
-      (request.user as any)?.id,
+      request.user.userId,
       request.body || {}
     );
     return reply.send(formatSuccess(data, data.message));
@@ -652,7 +652,7 @@ export class WarehouseController {
     const data = await warehouseService.createWipLot(
       request.user.tenantId,
       request.user.plantId,
-      (request.user as any)?.id,
+      request.user.userId,
       request.body || {}
     );
     return reply.send(formatSuccess(data, data.message));
@@ -662,7 +662,7 @@ export class WarehouseController {
     const data = await warehouseService.stagePackagingMaterial(
       request.user.tenantId,
       request.user.plantId,
-      (request.user as any)?.id,
+      request.user.userId,
       request.body || {}
     );
     return reply.send(formatSuccess(data, data.message));
@@ -681,14 +681,14 @@ export class WarehouseController {
     const data = await warehouseService.createPackagingFinishedGoods(
       request.user.tenantId,
       request.user.plantId,
-      (request.user as any)?.id,
+      request.user.userId,
       request.body || {}
     );
     return reply.send(formatSuccess(data, data.message));
   }
 
   async getFlowSummary(request: FastifyRequest, reply: FastifyReply) {
-    const tenantId = isValidUuid((request.user as any)?.tenantId) ? (request.user as any)?.tenantId : "0f63be8b-52aa-4e6b-ab83-1d5477328262";
+    const tenantId = requireTenantId((request.user as any)?.tenantId);
     const data = await warehouseService.getFlowSummary(tenantId, request.user?.plantId);
     return reply.send(formatSuccess(data));
   }
