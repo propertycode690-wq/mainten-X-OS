@@ -1242,7 +1242,7 @@ export class AdminService {
     const rawKey = String(idOrCode || "").trim();
     if (!rawKey) return null;
 
-    if (isUuidString(rawKey)) {
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawKey)) {
       const [byId] = await db.select().from(roles).where(eq(roles.id, rawKey)).limit(1);
       return byId || null;
     }
@@ -1944,8 +1944,9 @@ export class AdminService {
     await this.ensurePermissionsSeeded();
 
     try {
-      const scopedRoles = isUuidString(tenantId)
-        ? await db.select().from(roles).where(eq(roles.tenantId, tenantId))
+      const activeTenantId = isUuidString(tenantId) ? tenantId.trim() : null;
+      const scopedRoles = activeTenantId
+        ? await db.select().from(roles).where(eq(roles.tenantId, activeTenantId))
         : await db.select().from(roles);
       let allPerms = await db.select().from(permissions);
 
@@ -1957,14 +1958,14 @@ export class AdminService {
 
       let matchedRoles = scopedRoles.filter(matchesRole);
 
-      if (matchedRoles.length === 0 && isUuidString(tenantId)) {
+      if (matchedRoles.length === 0 && activeTenantId) {
         // Clone tenant-local copy from system template instead of mutating shared/other-tenant roles
         const templateRoles = (await db.select().from(roles).where(isNull(roles.tenantId))).filter(matchesRole);
         for (const tpl of templateRoles) {
           const [cloned] = await db
             .insert(roles)
             .values({
-              tenantId,
+              tenantId: activeTenantId,
               name: tpl.name,
               code: tpl.code,
               description: tpl.description,

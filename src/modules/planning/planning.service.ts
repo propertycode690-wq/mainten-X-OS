@@ -1536,6 +1536,7 @@ export class PlanningService {
       mrpRequirementId: row.mrpRequirementId || null,
       skuId: row.skuId,
       itemId: row.skuId,
+      skuCode: sku?.skuCode || "",
       productCode: sku?.skuCode || "",
       itemCode: sku?.skuCode || "",
       productName: sku?.name || "Unresolved SKU",
@@ -2308,34 +2309,6 @@ export class PlanningService {
     });
   }
 
-  async approveMrpPlan(tenantId: string, id?: string, approvedBy: string = "Planner") {
-    const now = new Date();
-    if (id && isValidUuid(id)) {
-      const [updated] = await db
-        .update(mrpRequirements)
-        .set({ status: "APPROVED", approvedBy, approvedAt: now })
-        .where(and(eq(mrpRequirements.tenantId, tenantId), eq(mrpRequirements.id, id)))
-        .returning();
-      if (!updated) {
-        throw new ValidationError(`MRP requirement plan '${id}' was not found.`);
-      }
-      return updated;
-    }
-
-    const updatedAll = await db
-      .update(mrpRequirements)
-      .set({ status: "APPROVED", approvedBy, approvedAt: now })
-      .where(eq(mrpRequirements.tenantId, tenantId))
-      .returning();
-
-    return {
-      approvedCount: updatedAll.length,
-      approvedBy,
-      approvedAt: now.toISOString(),
-      plans: updatedAll,
-    };
-  }
-
   async getMrpRequirementById(tenantId: string, id: string) {
     const isUuid = isValidUuid(id);
     const condition = isUuid
@@ -2432,12 +2405,17 @@ export class PlanningService {
       .where(whereClause)
       .returning();
 
+    if (id && updated.length === 0) {
+      throw new ValidationError(`MRP requirement plan '${id}' was not found.`);
+    }
+
     return {
       success: true,
       id: id || null,
       approvedCount: updated.length,
       approvedBy: approver,
       approvedAt: now.toISOString(),
+      plans: updated,
       updated
     };
   }

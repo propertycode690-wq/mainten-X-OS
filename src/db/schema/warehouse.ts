@@ -109,6 +109,7 @@ export const shipmentOrders = pgTable("shipment_orders", {
   finishedGoods: varchar("finished_goods", { length: 255 }),
   batchLot: varchar("batch_lot", { length: 100 }),
   quantity: varchar("quantity", { length: 100 }),
+  uom: varchar("uom", { length: 50 }).default("Cases"),
   palletCount: integer("pallet_count").default(1),
   destination: varchar("destination", { length: 255 }),
   trailerNo: varchar("trailer_no", { length: 100 }),
