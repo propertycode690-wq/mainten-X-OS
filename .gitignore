@@ -58,16 +58,10 @@ scratch_*.js
 check-skus-plant.ts
 query.ts
 seed-suppliers.ts
-*.zip
-test_*
-inspect_*
-clean_*
-audit_*
-check_*
-purge_*
-scan_*
-alter_tables.ts
-update_quality_tenant_filters.js
-dump_list*
-maitenxos*
+check_roles.ts
+test_del_*.ts
 
+# Keep real project files that the patterns above would hide
+!drizzle/migrations/*.sql
+!scripts/*.mjs
+!vitest.config.mjs
