@@ -10,8 +10,12 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "seed:demo": "tsx src/scripts/seed-demo-company.ts",
     "db:studio": "drizzle-kit studio",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:tenant": "node scripts/check-tenant.mjs",
+    "test:db:setup": "node scripts/setup-test-db.mjs",
+    "test:db:reset": "node scripts/setup-test-db.mjs --reset"
   },
   "dependencies": {
     "@fastify/autoload": "^6.0.0",
